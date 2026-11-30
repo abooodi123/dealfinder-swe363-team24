@@ -25,6 +25,7 @@ Every member must add their own entry below, including "I did not use any AI too
 | Tool | How it was used | Files affected |
 |---|---|---|
 | Claude (Anthropic, Claude Opus 5.5 model) | Revised my Store Owner Portal code; compared my implementation against the Milestone 4 requirements and identified what was missing; wrote the README content for my part. I reviewed, tested and can explain all of it. | `src/pages/owner.tsx`, `src/pages/ownerParts.tsx`, `src/pages/ownerTools.tsx`, `README.md` |
+| Codex (OpenAI) | During post-submission integration, resolved the README merge conflict for the owner portal branch and checked the combined project. | `README.md`, `AI_USAGE.md` |
 
 ### Member 4 – Mahdi Al Hashem (Administrator Portal and Quality)
 
