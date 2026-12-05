@@ -36,3 +36,7 @@ __pycache__/
 
 # Vercel CLI
 .vercel/
+
+# Local administrator browser-test output
+tests/artifacts/
+admin-cookie.txt
