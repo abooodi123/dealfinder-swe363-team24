@@ -33,9 +33,10 @@ import {
   LogIn,
   type LucideIcon,
 } from "lucide-react";
-import type { Category, CategoryIconName, Coupon, Review, Store } from "../lib/types";
+import type { AppData, Category, CategoryIconName, Coupon, PublicStore, RatingInfo, Review, Store } from "../lib/types";
 import { cn, daysUntil, formatDate, formatNumber, initials, plural, timeAgo } from "../lib/format";
-import { useCurrentUser, useData, rememberPendingFavorite, toggleFavorite, recordCouponCopy } from "../lib/store";
+import { useCurrentUser, useData, rememberPendingFavorite, toggleFavorite } from "../lib/store";
+import { recordCouponCopy } from "../lib/publicApi";
 import { useDocumentTitle } from "../lib/hooks";
 import { couponValueLabel, featuredStoreIds, getCategory, storeRating, type RatingSummary } from "../lib/selectors";
 import { Badge, Button, Card, Modal, PriceLevel, Skeleton, useToast } from "./kit";
@@ -67,7 +68,7 @@ export function CategoryIcon({ name, className }: { name: CategoryIconName; clas
 }
 
 /** Home page tile: icon, category name and number of stores. Opens Explore filtered to it. */
-export function CategoryTile({ category, count }: { category: Category; count: number }) {
+export function CategoryTile({ category, count }: { category: Pick<Category, "id" | "name" | "icon">; count: number }) {
   return (
     <Link
       to={`/explore?category=${category.id}`}
@@ -130,7 +131,7 @@ export const ClosedBadge = () => (
 );
 
 /** "★ 4.9 (2,100)" or "No ratings". */
-export function RatingInline({ rating, className }: { rating: RatingSummary; className?: string }) {
+export function RatingInline({ rating, className }: { rating: RatingSummary | RatingInfo; className?: string }) {
   if (rating.average === null) return <span className={cn("text-sm text-subtle", className)}>No ratings</span>;
   return (
     <span className={cn("inline-flex items-center gap-1 text-sm", className)} aria-label={`Rated ${rating.average} out of 5 from ${formatNumber(rating.count)} ratings`}>
@@ -199,7 +200,7 @@ export function LoginPrompt({
  * Heart button that saves / removes a store.
  * Guests see the log in prompt; owners and admins are told favorites are for shoppers.
  */
-export function FavoriteButton({ store, variant = "icon", className }: { store: Store; variant?: "icon" | "button"; className?: string }) {
+export function FavoriteButton({ store, variant = "icon", className }: { store: Pick<Store, "id" | "name">; variant?: "icon" | "button"; className?: string }) {
   const user = useCurrentUser();
   const toast = useToast();
   const navigate = useNavigate();
@@ -253,7 +254,25 @@ export function FavoriteButton({ store, variant = "icon", className }: { store: 
 
 /* ============================ Store cards =========================== */
 
-function StoreBadges({ store, featured }: { store: Store; featured: boolean }) {
+/** A store from the API (with rating, category and featured flag) or from the local prototype data. */
+export type AnyStore = Store | PublicStore;
+
+const isPublicStoreData = (store: AnyStore): store is PublicStore => "rating" in store;
+
+/**
+ * Rating, category and featured flag of a store. API stores already carry them;
+ * for local prototype data (pages not yet moved to the API) they are computed as before.
+ */
+function storeInfo(data: AppData, store: AnyStore) {
+  if (isPublicStoreData(store)) return { rating: store.rating, category: store.category, featured: store.featured };
+  return {
+    rating: storeRating(data, store),
+    category: getCategory(data, store.categoryId) ?? null,
+    featured: featuredStoreIds(data).has(store.id),
+  };
+}
+
+function StoreBadges({ store, featured }: { store: Pick<Store, "verified" | "listing">; featured: boolean }) {
   return (
     <>
       {store.verified ? <VerifiedBadge /> : <UnverifiedBadge />}
@@ -264,11 +283,8 @@ function StoreBadges({ store, featured }: { store: Store; featured: boolean }) {
 }
 
 /** Grid card used on Home, Explore and Favorites. The whole card opens the store. */
-export function StoreCard({ store, className }: { store: Store; className?: string }) {
-  const data = useData();
-  const rating = storeRating(data, store);
-  const category = getCategory(data, store.categoryId);
-  const featured = featuredStoreIds(data).has(store.id);
+export function StoreCard({ store, className }: { store: AnyStore; className?: string }) {
+  const { rating, category, featured } = storeInfo(useData(), store);
   return (
     <Card
       as="article"
@@ -308,11 +324,8 @@ export function StoreCard({ store, className }: { store: Store; className?: stri
 }
 
 /** Compact horizontal row used by the Explore list view. */
-export function StoreRow({ store }: { store: Store }) {
-  const data = useData();
-  const rating = storeRating(data, store);
-  const category = getCategory(data, store.categoryId);
-  const featured = featuredStoreIds(data).has(store.id);
+export function StoreRow({ store }: { store: AnyStore }) {
+  const { rating, category, featured } = storeInfo(useData(), store);
   return (
     <Card as="article" className={cn("group relative flex items-center gap-4 p-4 transition-colors hover:border-line-strong hover:bg-surface-2", store.listing === "closed" && "opacity-75")}>
       <StoreLogo store={store} />
@@ -338,10 +351,8 @@ export function StoreRow({ store }: { store: Store }) {
 }
 
 /** Small link with logo, name, rating and price (related stores, featured today). */
-export function StoreMiniLink({ store, className }: { store: Store; className?: string }) {
-  const data = useData();
-  const rating = storeRating(data, store);
-  const category = getCategory(data, store.categoryId);
+export function StoreMiniLink({ store, className }: { store: AnyStore; className?: string }) {
+  const { rating, category } = storeInfo(useData(), store);
   return (
     <Link
       to={`/stores/${store.id}`}
@@ -428,13 +439,14 @@ export function expiryLabel(iso: string): string {
 }
 
 /** Coupon with a click-to-copy code (W04-1 #4). */
-export function CouponCard({ coupon, store, className }: { coupon: Coupon; store?: Store; className?: string }) {
+export function CouponCard({ coupon, store, className }: { coupon: Coupon; store?: Pick<Store, "id" | "name" | "hue">; className?: string }) {
   const toast = useToast();
   const [copied, setCopied] = useState(false);
   const onCopy = async () => {
     const ok = await copyText(coupon.code);
     if (ok) {
-      recordCouponCopy(coupon.id);
+      // Count the copy for the owner's statistics. A failed count never blocks the shopper.
+      recordCouponCopy(coupon.id).catch(() => undefined);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
       toast({ title: `Code ${coupon.code} copied`, description: "Paste it at checkout on the store's website." });
