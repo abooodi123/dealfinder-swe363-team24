@@ -119,7 +119,7 @@ export type LoginResult =
   | { ok: false; code: string; error: string; activationLink?: string };
 
 /** Copies the server's user into the store and marks them as signed in. */
-function setSessionUser(serverUser: Omit<User, "password">) {
+export function setSessionUser(serverUser: Omit<User, "password">) {
   update((d) => {
     const local = d.users.find((u) => u.id === serverUser.id);
     if (local) Object.assign(local, serverUser);
@@ -128,7 +128,8 @@ function setSessionUser(serverUser: Omit<User, "password">) {
   });
 }
 
-function clearSession() {
+/** Forgets the signed-in user in this browser (the server session is already gone). */
+export function clearSession() {
   if (state.session) update((d) => void (d.session = null));
 }
 
@@ -190,10 +191,15 @@ export function toggleFavorite(storeId: string): FavoriteResult {
   if (!user) return "login-required";
   if (user.role !== "shopper") return "shoppers-only";
   const saved = user.favorites.includes(storeId);
-  update((d) => {
-    const u = d.users.find((x) => x.id === user.id)!;
-    u.favorites = saved ? u.favorites.filter((id) => id !== storeId) : [...u.favorites, storeId];
-  });
+  const setSaved = (on: boolean) =>
+    update((d) => {
+      const u = d.users.find((x) => x.id === user.id)!;
+      u.favorites = on ? [...u.favorites.filter((id) => id !== storeId), storeId] : u.favorites.filter((id) => id !== storeId);
+    });
+  // Update the page at once, save on the server (Member 2: /api/me/favorites), undo if that fails.
+  setSaved(!saved);
+  const path = `/me/favorites/${encodeURIComponent(storeId)}`;
+  (saved ? api.delete(path) : api.put(path)).catch(() => setSaved(saved));
   return saved ? "removed" : "added";
 }
 

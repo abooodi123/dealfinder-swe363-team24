@@ -18,9 +18,6 @@ import { Alert, Button, Card, Checkbox, Field, Input, Spinner, useToast } from "
 
 /* ============================== Helpers ============================= */
 
-/** Wait a little so loading states are visible, like a real network request. */
-export const wait = (ms = 600) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
 /** Only follow `?next=` when it is a page inside this app (never another website). */
 function safeNext(next: string | null, user: User): string {
   if (!next || !next.startsWith("/") || next.startsWith("//")) return homeFor(user.role);
