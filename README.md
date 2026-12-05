@@ -64,12 +64,13 @@ DealFinder has 24 functional requirements (FR01–FR24) across three roles, defi
 
 All owner pages share one tab bar (Overview, Applications, Coupons, Reviews, Analytics, Support) with counts of what needs attention.
 Owners can only open their own stores, applications and support requests; anything else shows a *not found* message.
+Every owner page reads and writes MongoDB through the `/api/portal/...` routes ([API reference](#store-owner-portal-api-member-3)); the server repeats every rule and ownership check.
 
 - **Dashboard (W08)** – summary of live listings, pending applications, website visits for the last 30 days (with the change from the previous 30 days) and live coupons; a *Needs your attention* list (changes requested, disabled stores, broken-link reports, support replies, reviews without a reply); every listing with its status and actions; recent applications; shortcuts.
-- **Listing status (FR15)** – *Active*, *Hidden* or *Closed*, each with a confirmation dialog and *Undo*. Hidden stores disappear from search right away; closed stores stay visible with a Closed badge.
+- **Listing status (FR15)** – *Active*, *Hidden* or *Closed*, each with a confirmation dialog and *Undo*. Hidden and closed stores disappear from public pages right away (Milestone 3 rule: only active, approved listings are public).
 - **Manage store (W11, FR12)** – edit description, category, price level, keywords and contact email with validation. The name and website of a verified store are locked because they are part of the ownership check. Broken-link reports can be cleared once the website works again.
 - **Add a store (W09, FR10)** – three steps: store details, proof of ownership, review and submit. The website and name are checked for duplicates; if the website already belongs to an unclaimed listing, the owner is offered to claim it instead. The new store is saved as *Pending review* and administrators are notified.
-- **Proof of ownership** – a 10-digit commercial registration number with the certificate (PDF, PNG or JPG up to 5 MB), a 6-digit code sent to an email on the store's domain (the prototype shows the code in a message), or a DNS TXT record check.
+- **Proof of ownership** – a 10-digit commercial registration number with the certificate (PDF, PNG or JPG up to 4 MB, stored in MongoDB GridFS and downloadable only by its owner and administrators), an email address on the store's domain, or a real DNS TXT record check.
 - **Claim a listing (FR11)** – contact details, role and proof of ownership. Blocked when the owner already manages the store, when it already has an owner, or when the owner's earlier claim is still being reviewed.
 - **My applications (W10, FR13)** – filters (In review, Needs changes, Approved, Rejected / withdrawn), a status timeline, the administrator's requested changes as a checklist, *Fix and resubmit* (enabled once every change is ticked), resubmission after a rejection (creates a new APP number), *Withdraw* with confirmation and the full history.
 - **Coupons (W12, FR14)** – create, edit, pause / activate and delete (with confirmation and Undo). Codes are 4–15 letters or numbers and unique per store; percentage discounts up to 90%, fixed discounts up to 10,000 SAR; the last valid day must be within one year. Paused and expired coupons are hidden from shoppers.
@@ -394,7 +395,7 @@ collection (used by the owner and administrator analytics).
 
 These sections are added by each member as their routes are built (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
-- **Store owner portal (Member 3):** `/api/portal/...` – *to be documented by Member 3.*
+- **Store owner portal (Member 3):** `/api/portal/...` – see [below](#store-owner-portal-api-member-3).
 - **Administrator portal (Member 4):** `/api/admin/...` – *to be documented by Member 4.*
 
 ### Account endpoints (Member 2: FR01, FR09)
@@ -489,6 +490,140 @@ curl -b cookies.txt -X POST http://localhost:4000/api/stores/urban-nest/reviews 
 review is created, edited or deleted. One review per shopper per store is also enforced by a unique index.
 `reason` is one of `Spam or fake`, `Offensive or abusive`, `Not about this store`, `Contains personal information`, `Other`.
 Someone else's review gives 404 (not 403), so the API does not reveal that it exists.
+
+### Store owner portal API (Member 3)
+
+Routes: `server/routes/owner.routes.js` · services: `ownerStores.service.js`, `ownerTools.service.js`, `evidence.service.js` ·
+rules: `server/validators/owner.validators.js` · tests: `server/tests/owner.test.js` · client: `src/lib/ownerApi.ts`.
+
+**Who can call them:** every `/api/portal/...` route needs a signed-in **store owner** (401 `UNAUTHENTICATED` for guests,
+403 `FORBIDDEN` for shoppers and administrators). Records that belong to another owner answer **404** (not 403), so owners
+cannot discover which ids exist. `GET /api/evidence/:id` is also open to administrators.
+
+| Method | Path | What it does | Success |
+|---|---|---|---|
+| GET | `/api/portal/dashboard` | Stores (with 30-day visits and latest application), summary tiles, items needing attention | 200 |
+| GET | `/api/portal/badges` | `{ needsChanges, unreadTickets }` for the tab counters | 200 |
+| GET | `/api/portal/stores` | My listings (`?approved=1` = approved and enabled only) | 200 |
+| POST | `/api/portal/stores` | Submit a new store (FR10): creates a *pending* store + application, notifies admins | 201 |
+| GET | `/api/portal/stores/:id` | One listing, its latest application and `stats` (visits, live coupons) | 200 |
+| PATCH | `/api/portal/stores/:id` | Edit the profile (FR12); only the fields sent are changed | 200 |
+| PATCH | `/api/portal/stores/:id/listing` | `{ listing: "active" \| "hidden" \| "closed" }` (FR15) | 200 |
+| DELETE | `/api/portal/stores/:id/broken-reports` | Clear broken-link reports | 204 |
+| POST | `/api/portal/claims` | Claim an unowned public listing (FR11) | 201 |
+| GET | `/api/portal/applications` | My applications + counts (`?status=all\|review\|changes\|approved\|closed`) (FR13) | 200 |
+| GET | `/api/portal/applications/:id` | Details, `canResubmit`, `newerApplication` | 200 |
+| PATCH | `/api/portal/applications/:id/feedback/:feedbackId` | `{ done: true }` – tick a requested change | 200 |
+| POST | `/api/portal/applications/:id/resubmit` | Needs changes → same application back to *pending*; rejected → new APP number | 200 |
+| POST | `/api/portal/applications/:id/withdraw` | Withdraw while pending / needs changes (an unapproved new store is removed) | 200 |
+| POST | `/api/portal/evidence` | Upload a certificate: raw PDF/PNG/JPG body, name in `X-File-Name` (max 4 MB) | 201 |
+| GET | `/api/portal/evidence/dns-token?websiteUrl=` | The TXT record the owner must add | 200 |
+| POST | `/api/portal/evidence/dns-check` | `{ websiteUrl }` → `{ verified }` (real DNS lookup) | 200 |
+| GET | `/api/evidence/:id` | Download evidence (its owner or an administrator only) | 200 |
+| GET | `/api/portal/coupons` | Coupons with `state` live / paused / expired and counts (`?storeId=&status=`) (FR14) | 200 |
+| POST | `/api/portal/coupons` | Create a coupon | 201 |
+| PATCH | `/api/portal/coupons/:id` | Edit, pause or activate (`{ active: false }`) | 200 |
+| DELETE | `/api/portal/coupons/:id` | Delete (also removed from featured schedules) | 204 |
+| GET | `/api/portal/reviews` | Visible reviews of my approved stores (`?storeId=`) | 200 |
+| PUT | `/api/portal/reviews/:id/reply` | `{ text }` – post or edit the public reply | 200 |
+| DELETE | `/api/portal/reviews/:id/reply` | Delete the reply | 204 |
+| POST | `/api/portal/reviews/:id/flags` | `{ reason, note? }` – report a review once; notifies moderators | 201 |
+| GET | `/api/portal/analytics` | Daily visits, totals vs. previous period, coupons, visits per store (`?storeId=&days=7\|30\|90`) | 200 |
+| GET | `/api/portal/support` | My support requests + counts (`?status=all\|open\|answered\|closed`) (FR16) | 200 |
+| POST | `/api/portal/support` | New request `{ topic, storeId?, subject, message }`; notifies admins | 201 |
+| GET | `/api/portal/support/:id` | Conversation; marks the team's reply as read | 200 |
+| POST | `/api/portal/support/:id/messages` | `{ text }` – reply (reopens a closed request) | 201 |
+| POST | `/api/portal/support/:id/close` | Close the request | 200 |
+
+**Rules the server enforces** (same messages as the forms): store name 2–60 characters, `https://` website, description
+20–300, a visible category, price level 1–3, 1–10 keywords (lower-cased, duplicates removed), optional contact email; no name
+or website already used by another non-rejected listing (409 `DUPLICATE_STORE`, with `claimable: true` when the existing
+listing has no owner); a verified store's name and website are locked (409 `FIELD_LOCKED`). Evidence: CR number of exactly
+10 digits **and** an uploaded file that belongs to the same owner, or an email on the store's own domain, or the owner's DNS
+TXT record found on the domain. Coupons: code 4–15 letters/digits, unique per store (409 `DUPLICATE_CODE`), title 5–60,
+whole-number value (percent ≤ 90, fixed ≤ 10,000 SAR), last valid day from today up to one year, only for approved,
+enabled stores (409 `NOT_APPROVED` / `STORE_DISABLED`). Replies 5–500 characters without links, emails or phone numbers.
+
+#### `POST /api/portal/evidence` then `POST /api/portal/stores`
+
+```bash
+# 1. Upload the commercial registration certificate (raw file body)
+curl -X POST http://localhost:4000/api/portal/evidence -b cookies.txt \
+  -H "Content-Type: application/octet-stream" -H "X-File-Name: cr-cedar.pdf" --data-binary @cr-cedar.pdf
+# 201 { "file": { "id": "6752f0c1a4e5b3d2c1a09f88", "fileName": "cr-cedar.pdf", "fileSize": 182344, "contentType": "application/pdf" } }
+# 413 FILE_TOO_LARGE (over 4 MB) · 415 UNSUPPORTED_FILE (not a real PDF/PNG/JPG) · 400 FILE_REQUIRED (empty body)
+
+# 2. Submit the store with the file id
+curl -X POST http://localhost:4000/api/portal/stores -b cookies.txt -H "Content-Type: application/json" -d '{
+  "store": { "name": "Cedar Candles", "websiteUrl": "https://cedarcandles.sa",
+             "description": "Hand-poured soy candles and reed diffusers made in Dammam.",
+             "categoryId": "home", "priceLevel": 2, "keywords": "candles, diffusers", "contactEmail": "" },
+  "evidence": { "method": "registration", "regNumber": "1010999888", "fileId": "6752f0c1a4e5b3d2c1a09f88" },
+  "confirmed": true }'
+# 201 { "store": { "id": "cedar-candles", "approval": "pending", "ownerId": "u-faisal", ... },
+#       "application": { "id": "a-1051", "ref": "APP-1051", "type": "new", "status": "pending",
+#                        "evidence": { "method": "registration", "fileId": "6752...", "fileName": "cr-cedar.pdf", ... }, ... } }
+# 409 { "error": { "code": "DUPLICATE_STORE", "message": "This store is already listed on DealFinder.", "details": [
+#   { "field": "websiteUrl", "message": "loomlinen.sa is already listed as \"Loom & Linen\". If it is yours, claim that listing instead.",
+#     "storeId": "loom-linen", "claimable": true } ] } }
+# 400 VALIDATION_ERROR with details such as { "field": "store.description" }, { "field": "evidence.fileId" }, { "field": "confirmed" }
+```
+
+#### `PATCH /api/portal/stores/:id/listing`
+
+```bash
+curl -X PATCH http://localhost:4000/api/portal/stores/urban-nest/listing -b cookies.txt \
+  -H "Content-Type: application/json" -d '{ "listing": "hidden" }'
+# 200 { "store": { "id": "urban-nest", "listing": "hidden", ... }, "previous": "active" }   (GET /api/stores/urban-nest now answers 404)
+# 409 NOT_APPROVED (store still in review) · 409 STORE_DISABLED · 404 STORE_NOT_FOUND (not your store)
+```
+
+#### `POST /api/portal/claims`
+
+```bash
+curl -X POST http://localhost:4000/api/portal/claims -b cookies.txt -H "Content-Type: application/json" -d '{
+  "storeId": "stridelab", "phone": "+966 50 123 4567", "position": "Owner",
+  "evidence": { "method": "email", "emailVerified": "faisal@stridelab.example" }, "confirmed": true }'
+# 201 { "application": { "ref": "APP-1052", "type": "claim", "status": "pending", ... } }
+# 409 CLAIM_PENDING (details.applicationId) · 409 ALREADY_CLAIMED · 409 ALREADY_OWNER · 404 STORE_NOT_FOUND (not public)
+```
+
+#### `POST /api/portal/applications/:id/resubmit`
+
+```bash
+curl -X POST http://localhost:4000/api/portal/applications/a-1038/resubmit -b cookies.txt -H "Content-Type: application/json" -d '{
+  "store": { "name": "Aroma Lane", "websiteUrl": "https://aromalane.sa", "description": "Scented candles and diffusers made with natural wax.",
+             "categoryId": "beauty", "priceLevel": 1, "keywords": "candles, diffusers" },
+  "evidence": { "method": "email", "emailVerified": "faisal@aromalane.sa" } }'
+# 200 { "application": { "id": "a-1038", "ref": "APP-1038", "status": "pending", ... } }
+# 409 FEEDBACK_OPEN ("Tick the 2 requested changes first.") · 409 CANNOT_RESUBMIT (not the latest, or not needs_changes / rejected)
+```
+
+#### `POST /api/portal/coupons`
+
+```bash
+curl -X POST http://localhost:4000/api/portal/coupons -b cookies.txt -H "Content-Type: application/json" -d '{
+  "storeId": "urban-nest", "code": "rugs20", "title": "20% off all rugs", "kind": "percent", "value": 20, "expiresAt": "2027-01-04" }'
+# 201 { "coupon": { "id": "cpn_...", "code": "RUGS20", "active": true, "copies": 0, "state": "live", ... } }
+# 409 DUPLICATE_CODE · 400 VALIDATION_ERROR ("A percentage discount can be at most 90%.") · 409 NOT_APPROVED
+```
+
+#### `POST /api/portal/support` and replies
+
+```bash
+curl -X POST http://localhost:4000/api/portal/support -b cookies.txt -H "Content-Type: application/json" -d '{
+  "topic": "Coupons", "storeId": "urban-nest", "subject": "Coupon not showing",
+  "message": "My NEST15 coupon does not appear on the store page." }'
+# 201 { "ticket": { "id": "t-1053", "ref": "SUP-1053", "status": "open", "adminUnread": true, "messages": [ ... ] } }
+
+curl -X POST http://localhost:4000/api/portal/support/t-1053/messages -b cookies.txt \
+  -H "Content-Type: application/json" -d '{ "text": "One more question please." }'
+# 201 { "ticket": { "status": "open", ... }, "reopened": false }
+# 409 ALREADY_CLOSED (closing twice) · 404 TICKET_NOT_FOUND (another owner's request)
+```
+
+Evidence files live in the `evidence.files` / `evidence.chunks` GridFS collections (not on the server disk, which Vercel
+clears). Each file records the uploading owner, and the type is checked from the file's first bytes, not from its name.
 
 ---
 
