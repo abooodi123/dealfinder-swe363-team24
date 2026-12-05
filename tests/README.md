@@ -1,29 +1,25 @@
-# Browser tests
+# Member 4 browser verification
 
-Owner: Member 4 (Administrator Portal and Quality).
+`test_admin.py` tests the real Express/MongoDB administrator portal: role redirect/login, persistent approval/publication, store create/edit/disable/restore/delete, categories and duplicate validation, moderation, featured schedules, filtered analytics/CSV, support replies and status changes, all 11 routes at 375 px, theme toggle and JavaScript errors.
 
-`test_admin.py` opens the running app in Chromium with [Playwright](https://playwright.dev/python/) and checks:
-
-| Area | Checks |
-|---|---|
-| Access control | Guests are sent to Log in; a shopper sees Access denied on `/admin` |
-| FR17 Submissions | Dashboard list; approve a new store (appears on Explore); approving one claim rejects the competing claim; Request changes and Reject validation |
-| FR18–FR20 Catalog | Add store with duplicate-website error; edit shows on the store page; disable / restore / delete (delete needs the store name) |
-| FR21 Categories | Duplicate name error, add with icon, reorder, delete asks where to move stores |
-| FR22 Moderation | Hide removes the review from the store page; Keep dismisses reports |
-| FR23 Featured | Schedule a store for Home; coupon slot rules |
-| FR24 Analytics | Custom date validation; CSV export follows the category filter |
-| FR16 Support | Admin reply is saved and confirmed |
-| Quality | Requirements guide search; every admin page fits a 375 px screen; no JavaScript errors |
-
-## Run
+Use a disposable LOCAL MongoDB instance and seed data. The script refuses non-local mutation targets.
 
 ```bash
-pip install playwright
+npm run db:up
+# Configure .env with the LOCAL development/test database, not production.
+npm run seed
+npm run build
+npm start
+# In a second terminal:
+python -m pip install playwright
 python -m playwright install chromium
-npm run dev                                                    # terminal 1
-DEALFINDER_URL=http://localhost:5173 python tests/test_admin.py  # terminal 2
+DEALFINDER_URL=http://localhost:4000 python tests/test_admin.py
 ```
 
-Each check starts from fresh demo data. On Linux with a system Chromium, add `PLAYWRIGHT_CHROMIUM_PATH=/usr/bin/chromium`.
-Last result: **20/20 checks passed**.
+PowerShell environment syntax: `$env:DEALFINDER_URL='http://localhost:4000'` followed by `python tests/test_admin.py`.
+
+`PLAYWRIGHT_CHROMIUM_PATH` optionally selects a real Chromium executable. Otherwise Playwright uses its installed browser. `DEALFINDER_TEST_ARTIFACTS` optionally sets the screenshot/results directory.
+
+API regression tests: `npm run test:api` (all members), `npm run test:admin` (Member 4). The API test database is automatically reseeded before each test.
+
+Production read-only smoke check: `npm run check:live:admin`. It checks access and reads real server data without mutating stores, applications, reviews, features or tickets. See `docs/MEMBER4_TEST_REPORT.md` for actual verification results and remaining live-deployment checks.
