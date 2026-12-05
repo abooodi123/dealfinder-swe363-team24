@@ -1,8 +1,8 @@
 # AI Usage Declaration
 
 This file lists the AI tools used in each phase of the DealFinder project, as required by the
-SWE 363 AI Usage Guidelines. Full copies of the AI conversations and intermediate artifacts are
-submitted separately in `Team 24 SWE 363-02 - Phase 4 - AI Evidence.zip`.
+SWE 363 AI Usage Guidelines. Complete, unedited conversation exports and generated artifacts must be included separately in the
+AI Evidence ZIP for each applicable phase. This repository file is the usage log.
 
 Every member must add their own entry below, including "I did not use any AI tools" if that applies.
 
@@ -59,7 +59,15 @@ database needs no password; Atlas credentials stay in `.env` and in the hosting 
 
 ### Member 4 – Mahdi Al Hashem (Administrator portal)
 
-_To be completed by Member 4._
+**Conversation ID:** C40. **Only conversation referenced for this entry:** [This ChatGPT conversation](https://chatgpt.com/share/e/6b1454e5-a308-83eb-8856-00c51c89ceb8).
+
+| ID | Tool | How it was used in this chat | Files affected |
+|---|---|---|---|
+| C40 / A40 | ChatGPT (OpenAI Codex) | Reviewed the Phase 3 requirements and the supplied project/milestone instructions; divided the work between four members and produced the task-plan PDF; implemented Member 4's administrator back end and connected the administrator pages to MongoDB-backed APIs. The work covers application/claim decisions, store and category management, review moderation and rating updates, featured schedules, analytics/CSV, support replies, audit logs and notifications. Generated validation, integration tests, browser checks, documentation and unsigned declaration drafts. Reviewed the committed ZIP and corrected the Vercel-forwarded query metadata issue, with a regression test. | `server/routes/admin.routes.js`, `server/controllers/admin.controller.js`, `server/validators/admin.validators.js`, `server/services/admin*.service.js`, `server/routes/index.js`, `server/models/Category.js`, `server/services/catalog.service.js`, `server/tests/admin.test.js`, one fixture selection in `server/tests/reviews.test.js`, `src/lib/adminApi.ts`, `src/ui/admin.tsx`, `src/pages/admin.tsx`, `src/pages/admin2.tsx`, presentation changes in `src/ui/layout.tsx`, `tests/test_admin.py`, `tests/README.md`, `package.json`, `.gitignore`, `README.md`, `docs/MEMBER4_*.md`, `AI_USAGE.md`; separate task-plan and unsigned declaration PDFs. |
+
+**Verification performed by the agent:** production build passed; the corrected full API suite passed 132 tests against real isolated MongoDB; the administrator browser run passed 13 checks, including all 11 administrator routes at a 375 px viewport. These are agent test results, not a statement that Mahdi has personally reviewed or signed the work.
+
+**Evidence:** C40 is the shared conversation linked above. Include its full unedited export and the original/final generated code and other artifacts in the Phase 5 evidence ZIP. Mahdi completes his personal review and official declaration himself.
 
 ## Phase 6 – Deployment
 
@@ -84,4 +92,13 @@ _To be completed by Member 3._
 
 ### Member 4 – Mahdi Al Hashem
 
-_To be completed by Member 4._
+**Conversation ID:** C40. **Only conversation referenced for this entry:** [This ChatGPT conversation](https://chatgpt.com/share/e/6b1454e5-a308-83eb-8856-00c51c89ceb8).
+
+| ID | Tool | How it was used in this chat | Files affected |
+|---|---|---|---|
+| C40 / A41 | ChatGPT (OpenAI Codex) | Reviewed the supplied Vercel deployment and the committed project; checked HTTPS/HSTS, database health and role restrictions; provided GitHub upload, branch/merge and Vercel deployment instructions. Added the read-only administrator smoke-check script and deployment/test documentation. Diagnosed the live dashboard/categories HTTP 400 error caused by Vercel's forwarded `path` query parameter and provided the corrected validator and regression test. After the updated deployment, ran the live administrator smoke checks successfully. Prepared unsigned declaration drafts and this usage record. | `scripts/check-live-admin.mjs`, `package.json`, `server/validators/admin.validators.js`, `server/tests/admin.test.js`, `tests/test_admin.py`, `README.md`, `docs/MEMBER4_*.md`, `AI_USAGE.md`; separate verification logs/screenshots and unsigned declaration PDFs. |
+
+**Verification performed by the agent:** all 13 read-only administrator smoke checks passed on the live website after the correction was deployed. The checks cover database health, guest denial, administrator sign-in, administrator read endpoints and logout. They do not claim that every possible live workflow has been tested. Repository commits, deployments, personal declarations and signatures were not performed on Mahdi's behalf by the agent.
+
+**Evidence:** use only C40, linked above, for this Member 4 conversation entry. Include the full unedited chat export and generated verification/code artifacts in the Phase 6 evidence ZIP. A share link is the conversation reference; the required exported evidence is separate. Mahdi completes his personal review and official declaration himself.
+
