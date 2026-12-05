@@ -9,6 +9,8 @@ and administrators verify stores and moderate content so the "Verified" badge ke
 
 DealFinder does **not** sell products or process payments. It links to each retailer's own website.
 
+**Live site:** <https://dealfinder-swe363-team24.vercel.app> (API health: <https://dealfinder-swe363-team24.vercel.app/api/health>)
+
 > **Milestone 5:** the React front end (Milestone 4) now talks to a **Node.js + Express REST API** backed by
 > **MongoDB**. Public browsing (Home, Explore, Store details) already reads from the API; the account, owner and
 > administrator pages are being moved from the browser-only prototype data to the API by Members 2–4.
@@ -454,6 +456,14 @@ Browser ── HTTPS ──> Vercel (Singapore, sin1)
 3. *Environment Variables* (Production and Preview): `MONGODB_URI` = the Atlas string. Nothing else is required
    (Vercel sets `NODE_ENV=production`; `CLIENT_ORIGIN` is not needed because the app and API share one domain).
 4. **Deploy.** Every push to `main` deploys the live site; every pull request gets its own preview URL.
+5. After adding or changing an environment variable, **redeploy** (*Deployments → latest → ⋯ → Redeploy*):
+   variables only apply to new deployments.
+
+The live site is **<https://dealfinder-swe363-team24.vercel.app>**. Checked after deployment: database connected,
+HTTP redirects to HTTPS, all security headers present, other websites get no CORS access, hashed assets cached for
+a year and compressed (Brotli), public pages and API errors behave as locally, no console errors, no sideways
+scrolling at 375 px. Typical API response time from Saudi Arabia: about 0.15 s for a store list (about 2 s for
+the first request after the function has been idle).
 
 ### Production configuration
 
