@@ -70,9 +70,11 @@ they were entered only in the git-ignored `.env.production.local` file and in Ve
 |---|---|---|
 | Claude Code (Anthropic, Claude Opus 5.5 model) | Planned the Vercel + MongoDB Atlas deployment; split the JavaScript bundle by page and found that `NODE_ENV` in `.env` made the build ship React's development version; moved the theme script to a file so a strict Content-Security-Policy could be used; wrote `vercel.json` (rewrites, security and cache headers); tested the production build with the production headers in a browser; drafted the deployment guide. All output was reviewed by the member. | `vercel.json`, `vite.config.ts`, `index.html`, `public/theme-init.js`, `src/App.tsx`, `src/ui/layout.tsx`, `src/pages/public.tsx`, `.env.example`, `README.md`, `AI_USAGE.md` |
 
-### Member 2 – Naser Almasoud
+### Member 2 – Naser Almasoud (Live testing of accounts and shopper features)
 
-_To be completed by Member 2._
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude (Anthropic, Claude Opus 5.5 model) | Read the Milestone 6 brief and the team work division; wrote `scripts/check-live-accounts.mjs`, a live check of login, session cookie and expiry, `/api/me`, favorites, reviews and the rating count, role restrictions, reset links and logout (tested against a small fake API, because the AI workspace cannot reach the live site); wrote the README notes on demo accounts, the live check, the manual check, login security settings and known issues with fixes; drafted this entry. The member reviewed the changes before they were committed; the AI could not reach the live site, so the member runs the live check there. No production secret was shared. | `scripts/check-live-accounts.mjs`, `README.md`, `AI_USAGE.md` |
 
 ### Member 3 – Turki Andous
 
