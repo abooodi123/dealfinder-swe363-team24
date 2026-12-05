@@ -1,6 +1,6 @@
 # DealFinder
 
-> **Member 4 update:** Administrator workflows now use Express/MongoDB, with server-side permissions, validation, audit logs and owner notifications. See [implementation and deployment handoff](docs/MEMBER4_START_HERE.md), [API reference](docs/MEMBER4_API.md) and [verification report](docs/MEMBER4_TEST_REPORT.md). This source update must be merged and deployed before it appears on the current live URL.
+> **Member 4 update:** Administrator workflows now use Express/MongoDB, with server-side permissions, validation, audit logs and owner notifications. See [implementation and deployment handoff](docs/MEMBER4_START_HERE.md), [API reference](docs/MEMBER4_API.md) and [verification report](docs/MEMBER4_TEST_REPORT.md). The administrator code has reached the live deployment. The post-commit review identified a Vercel query-metadata validation issue; publish the included correction and rerun `npm run check:live:admin` before marking deployment verified.
 
 **SWE 363 Web Engineering · Team 24 (Section 02) · Milestone 5: Back-End (Node.js, Express, MongoDB)**
 
@@ -770,7 +770,7 @@ desktop and a phone (375 px). Together with `npm run test:api` (43 account tests
 | Issue | Fix |
 |---|---|
 | No email service: activation links are shown on the page, and password-reset links cannot be delivered on the live site. | Send the links with an email API (e.g. Resend or SendGrid), with its API key only in Vercel's environment variables; `createLink()` in `server/services/link.service.js` is the one place to change. |
-| The previous live deployment does not yet include Member 4's new administrator API. The completed administrator pages in this code use `/api/admin/...` and MongoDB. | Merge the Member 4 branch and redeploy Vercel, then run `npm run check:live:admin`. The shared browser store still supports unrelated legacy shopper/prototype UI; admin business data no longer uses it. |
+| Post-commit live verification found that dashboard/categories GET requests rejected Vercel's forwarded `path` query metadata with HTTP 400. The correction is included in `server/validators/admin.validators.js`. | Commit the corrected validator and regression test, let the existing Vercel integration deploy it, then run `npm run check:live:admin`. Authentication and request-body validation remain enforced; unused GET query metadata is ignored. |
 | After reloading a store page, the *Report* button shows again for a review you already reported (the server still refuses a second report and the button then shows *Reported*). | Return `reportedByMe` with each review in `GET /api/stores/:id`. |
 
 ### Store owner portal on the live site (Member 3)
