@@ -166,6 +166,8 @@ export interface OwnershipEvidence {
   regNumber: string;
   fileName: string;
   fileSize: number;
+  /** Id of the uploaded certificate on the server (GridFS). */
+  fileId?: string;
   dnsVerified: boolean;
   emailVerified: string;
   notes: string;
