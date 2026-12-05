@@ -1,7 +1,10 @@
-# Team guide (Milestone 4)
+# Team guide
 
-This guide explains how Members 2, 3 and 4 add their screens on top of the shared foundation
-(layout, UI kit, data store and routes) built by Member 1.
+This guide explains how Members 2, 3 and 4 build on the shared foundation made by Member 1:
+
+- **Milestone 5 (back end):** jump to [Back end (Milestone 5)](#back-end-milestone-5) – Express server, MongoDB
+  schemas, validation, error handling, the API client and how to move a page from prototype data to the API.
+- **Milestone 4 (front end):** sections 1–6 below – layout, UI kit and routes.
 
 ## 1. Get started
 
@@ -121,3 +124,154 @@ listed in [docs/DESIGN.md](docs/DESIGN.md). **Do not hard-code hex colours**, or
 - [ ] Destructive actions (delete, disable, reject) ask for confirmation in a `Modal`
 - [ ] Page title set with `useDocumentTitle`
 - [ ] `npm run build` passes
+
+---
+
+## Back end (Milestone 5)
+
+The server foundation, every MongoDB schema, the seed data and the public catalog API are on `main`.
+Each member now builds **their own routes and connects their own pages**, using the same patterns.
+
+### B1. Set up and branch
+
+```bash
+git checkout main && git pull
+npm install
+cp .env.example .env            # Windows PowerShell: Copy-Item .env.example .env
+npm run db:up                   # local MongoDB in Docker (or put your Atlas string in .env)
+npm run seed                    # demo data into MongoDB
+git checkout -b feature/member2-backend-auth      # see the table
+npm run dev                     # API on :4000 + React app on :5173
+```
+
+| Member | Branch | Server files you own | Pages you connect |
+|---|---|---|---|
+| Member 2 | `feature/member2-backend-auth` | `server/routes/auth.routes.js`, `me.routes.js`, `server/middleware/auth.js` (replace the placeholder), `controllers/`, `services/`, `validators/` for accounts, favorites and reviews | `auth.tsx`, `shopper.tsx`, login state in `src/lib/store.ts` / navbar |
+| Member 3 | `feature/member3-backend-owner` | `server/routes/owner.routes.js` (`/api/portal/...`) and its controllers, services, validators; evidence file storage | `owner.tsx`, `ownerParts.tsx`, `ownerTools.tsx` |
+| Member 4 | `feature/member4-backend-admin` | `server/routes/admin.routes.js` (`/api/admin/...`) and its controllers, services, validators; audit log | `admin.tsx`, `admin2.tsx`, `tests/` |
+
+Mount your router in `server/routes/index.js` (one line, see the comment there). Do not edit another member's
+files without asking in the group; shared files (`models/`, `utils/`, `app.js`) change only through a pull request.
+
+### B2. How a request flows
+
+```
+route (routes/*.routes.js)  ->  validate(...) (validators/*.js, Zod)  ->  requireRole(...) (middleware/auth.js)
+  ->  controller (controllers/*.js: read req.valid, call a service, send JSON)
+  ->  service (services/*.js: rules + Mongoose queries, throw ApiError on problems)
+```
+
+Example (Member 3, owner coupons):
+
+```js
+// server/validators/owner.validators.js
+import { z } from "zod";
+export const createCouponBody = z.object({
+  storeId: z.string().min(1),
+  code: z.string().trim().regex(/^[A-Za-z0-9]{4,15}$/, "4-15 letters or numbers."),
+  title: z.string().trim().min(3).max(80),
+  kind: z.enum(["percent", "fixed"]),
+  value: z.number().positive(),
+  expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD."),
+});
+
+// server/routes/owner.routes.js
+import { Router } from "express";
+import { requireRole } from "../middleware/auth.js";
+import { validate } from "../middleware/validate.js";
+import * as coupons from "../controllers/ownerCoupons.controller.js";
+import { createCouponBody } from "../validators/owner.validators.js";
+const router = Router();
+router.use("/portal", requireRole("owner"));
+router.post("/portal/coupons", validate({ body: createCouponBody }), coupons.create);
+export default router;
+
+// server/controllers/ownerCoupons.controller.js
+import * as service from "../services/ownerCoupons.service.js";
+export async function create(req, res) {
+  res.status(201).json(await service.createCoupon(req.user, req.valid.body));
+}
+
+// server/services/ownerCoupons.service.js
+import { Coupon, Store } from "../models/index.js";
+import { ApiError } from "../utils/ApiError.js";
+export async function createCoupon(user, input) {
+  const store = await Store.findById(input.storeId).lean();
+  if (!store || store.ownerId !== user.id) throw ApiError.notFound("Store not found.");   // ownership check
+  const coupon = await Coupon.create(input);   // a duplicate code becomes 409 DUPLICATE automatically
+  return coupon.toJSON();
+}
+```
+
+Rules every route follows:
+
+- **Validate every input** with a Zod schema and `validate({ params, query, body })`; use the cleaned values from `req.valid`.
+- **Throw `ApiError`** for expected problems (`ApiError.notFound(...)`, `ApiError.forbidden()`, `new ApiError(409, "CODE", "Message")`).
+  Express 5 sends thrown errors to `middleware/errorHandler.js`, which also handles Mongoose validation errors,
+  duplicate keys (409), bad JSON and database outages. No `try/catch` is needed in controllers.
+- **Status codes:** 200 read/update, 201 created, 204 deleted (no body), 400 invalid input, 401 not logged in,
+  403 wrong role, 404 not found / not yours, 409 duplicate or conflicting state.
+- **Check ownership in the service** (an owner may only touch their own stores, applications and tickets).
+- **Send `toJSON()` / `toClient()` results**, never raw documents: they turn `_id` into `id` and dates into numbers,
+  matching `src/lib/types.ts`, and hide secrets such as `passwordHash`.
+- **Keep secrets out of code**: read configuration from `server/config/env.js`; add new variables to `.env.example`.
+
+### B3. Shared models and helpers
+
+All schemas are in `server/models/` (the table in `models/index.js` shows who owns each one). Ids stay the same
+strings the prototype used (`urban-nest`, `u-faisal`, `c3`), so links and seed data keep working.
+
+| Helper | File | Use it when |
+|---|---|---|
+| `requireAuth`, `requireRole("owner")` | `middleware/auth.js` | Protecting a route (Member 2 makes `req.user` real) |
+| `recalculateStoreRating(storeId)` | `services/rating.service.js` | **After any review is created, edited, hidden, restored or deleted** (Members 2 and 4) |
+| `PUBLIC_STORE_FILTER`, `isPublicStore` | `models/Store.js` | Deciding what shoppers can see (active + approved + not disabled) |
+| `nextNumber()` | `services/counter.service.js` | Readable references `APP-1051`, `SUP-1052` |
+| `countActivity(storeId, field)` / `StoreActivity` | `services/activity.service.js`, `models/StoreActivity.js` | Analytics: daily `referrals`, `couponCopies`, `brokenReports` per store |
+| `hashPassword`, `verifyPassword` | `utils/password.js` | Accounts (Member 2) |
+| `newId("prefix")`, `uniqueSlug(name, exists)` | `utils/ids.js` | Creating records / new store ids |
+| `today()`, `addDays()`, `isDayString()` | `utils/dates.js` | Coupon expiry and featured schedules (Saudi time) |
+| `FEATURED_PLACE_CAPACITY` (3) | `models/FeaturedSlot.js` | Featured scheduling rule from Milestone 3 (W18) |
+
+**Milestone 3 rules the server follows** (please match them in your pages and texts):
+public pages show only **active, approved** listings (closed and hidden stores are not public), ratings use
+**visible** reviews only, and each featured place holds **at most 3** items per day.
+
+Uploaded files (Member 3, ownership evidence): store them in MongoDB (GridFS) and keep the id in
+`application.evidence.fileId`. Do not write uploads to the server disk: Vercel deletes local files.
+
+### B4. Moving a page from prototype data to the API
+
+Use the shared client in `src/lib/api.ts`:
+
+```tsx
+import { api, useApi, ApiError } from "../lib/api";
+
+// Read: loading / error / data / reload
+const { data, error, loading, reload } = useApi<{ items: Coupon[] }>("/portal/coupons");
+if (error) return <Alert tone="bad" title="Could not load coupons">{error.message}</Alert>;
+
+// Write: show field errors next to the inputs
+try {
+  await api.post("/portal/coupons", form);
+  reload();
+} catch (err) {
+  if (err instanceof ApiError && err.code === "VALIDATION_ERROR") setErrors(err.fieldErrors());
+  else toast({ tone: "bad", title: "Not saved", description: err instanceof ApiError ? err.message : "Try again." });
+}
+```
+
+`src/pages/public.tsx` and `src/lib/publicApi.ts` are a complete example (typed hooks, skeletons while loading,
+"Try again" on errors, paging). Shared cards (`StoreCard`, `StoreRow`, `StoreMiniLink`) accept both API stores
+(`PublicStore`) and prototype stores, so pages can move one at a time. Pages that still use `useData()` keep
+working on the prototype data until you switch them.
+
+### B5. Test and document your routes
+
+- Add a test file in `server/tests/` (copy the pattern in `catalog.test.js`: `import "./setup.js"` first,
+  then Supertest). Cover the normal case **and** the errors (400, 401/403, 404, 409). Run `npm run test:api`.
+- Try your endpoints with `curl` or Postman before connecting the page.
+- Add your endpoints to the **API reference** in `README.md` (method, path, who can call it, body, example
+  request and response, error cases), in your member's subsection.
+- Before a pull request: `npm run build` and `npm run test:api` pass, and your pages work on desktop and mobile.
+

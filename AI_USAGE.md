@@ -33,3 +33,26 @@ Every member must add their own entry below, including "I did not use any AI too
 |---|---|---|
 | ChatGPT (OpenAI) | Split Milestone 4 into the four member roles and planned the order of work. | Team task plan (not in the repository) |
 | Claude (Anthropic, Claude Opus 5.5 model) | Read the course brief, the team task plan, Member 1's foundation and CONTRIBUTING.md; generated the administrator pages (overview, submissions, catalog, add / edit store, categories, moderation, featured content, analytics with CSV export, admin support), the requirements guide and the Access denied improvement; added the admin routes in `App.tsx`; wrote the browser tests; type-checked, built and tested the pages in a browser (desktop and 375 px mobile, dark and light mode) and fixed the issues found; drafted the README sections and this entry. I reviewed, tested and can explain all of it. | `src/pages/admin.tsx`, `src/pages/admin2.tsx`, `src/pages/system.tsx`, Member 4 routes in `src/App.tsx`, `tests/test_admin.py`, `tests/README.md`, `README.md`, `AI_USAGE.md` |
+
+## Phase 5 – Back-End
+
+Database connection strings and `.env` values were never shared with any AI tool (the local development
+database needs no password; Atlas credentials stay in `.env` and in the hosting settings only).
+
+### Member 1 – Abdullah Ewidah (Server foundation and public browsing)
+
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Read the Milestone 5 and 6 briefs, the team work division and the Milestone 3 requirements; planned the server structure; generated the Express app, MongoDB connection, all Mongoose schemas, the seed script, validation and error-handling middleware, security middleware, the public catalog services and routes (FR02–FR05, FR08, featured display), the front-end API client and the connection of Home, Explore and Store details to the API; wrote the API tests; tested the endpoints with curl and the pages in a browser (desktop and mobile) and fixed the issues found; drafted the README API reference and the back-end team guide. All output was reviewed by the member. | `server/**`, `api/index.js`, `compose.yaml`, `package.json`, `vite.config.ts`, `.env.example`, `.gitignore`, `src/lib/api.ts`, `src/lib/publicApi.ts`, `src/lib/types.ts`, `src/vite-env.d.ts`, `src/ui/shared.tsx`, `src/pages/public.tsx`, one prop type in `src/pages/shopper.tsx`, `README.md`, `CONTRIBUTING.md`, `AI_USAGE.md` |
+
+### Member 2 – Naser Almasoud (Accounts and shopper features)
+
+_To be completed by Member 2._
+
+### Member 3 – Turki Andous (Store owner portal)
+
+_To be completed by Member 3._
+
+### Member 4 – Mahdi Al Hashem (Administrator portal)
+
+_To be completed by Member 4._
