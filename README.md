@@ -605,10 +605,20 @@ node scripts/check-live-accounts.mjs https://dealfinder-swe363-team24.vercel.app
 # All checks passed.
 ```
 
-**Manual check (desktop and a phone):** sign up and activate a new account; log in and out; open *Favorites*
-as a guest (sent to Log in, then back); save and remove a store with the heart and use *Undo*; write, edit and
-delete a review and watch the store's rating; report a review; change the name, email and password on *Profile*
-(another browser that was logged in is logged out); log in as the owner and open `/favorites` (access denied).
+**Requirements test checklist (Member 2).** Run on the live site after each deployment; items marked ★ on both
+desktop and a phone (375 px). Together with `npm run test:api` (43 account tests) and the live check above.
+
+| Requirement | What is tested |
+|---|---|
+| FR01 Sign up and activation | ★ Shopper sign-up shows *Check your email* with the link; errors under each field (empty, bad email, weak or mismatched password, terms); email already used; logging in before activating gives a new link; the link activates once, then shows *This link is not valid*. |
+| FR09 Store owner sign-up | ★ Business name and phone are required; a phone with too few digits is refused; the owner lands on `/portal` after login. |
+| FR01 Log in, log out, sessions | ★ Each demo role lands on its home page; wrong password and unknown email give the same message; the suspended account is refused; a reload keeps the login; logout ends it; a password change logs out another browser; a guest opening `/favorites` is sent to Log in and back; the `df_session` cookie is HttpOnly, Secure, SameSite=Lax and expires in about 7 days. |
+| FR01 Password reset | The same message for a real and an unknown email and no link on the live site; locally the link sets a new password once and the old password stops working. |
+| FR01 Profile | ★ Name (and an owner's business name and phone) saves and the navbar updates; email change needs the right password and a free email; password change checks the current password and the rules; account deletion needs the password, is refused for an owner with a live store, and logs the user out. |
+| FR06 Favorites | ★ The heart saves a store and it stays after a reload; guests are asked to log in and the store is saved afterwards; owners and administrators are told favorites are for shoppers; filter, sort, remove and *Undo* work; the empty state shows. |
+| FR07 Reviews | ★ A review with stars and text appears and the rating count goes up; missing stars, under 10 characters, links, emails or phone numbers are refused; the 1,000-character counter; edit and delete by the author (the count goes back); no second review of the same store; owners cannot open the review page. |
+| FR22 Reports (shopper side) | ★ *Report* on another person's review; *Other* needs a note; the button shows *Reported*; guests are asked to log in; the report appears on the administrator's moderation page. |
+| All Member 2 pages | ★ No sideways scrolling at 375 px; no console errors; dark and light mode. |
 
 **Known issues and planned fixes (before the presentation):**
 
