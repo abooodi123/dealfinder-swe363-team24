@@ -432,9 +432,9 @@ export function Footer() {
           </div>
         ))}
         <div>
-          <h2 className="text-xs font-semibold tracking-[0.14em] text-subtle uppercase">About this prototype</h2>
+          <h2 className="text-xs font-semibold tracking-[0.14em] text-subtle uppercase">About this project</h2>
           <p className="mt-4 text-sm leading-relaxed text-muted">
-            Team 24 &middot; SWE 363-02 &middot; Milestone 4 front-end. All data is fictional and stays in your browser.
+            Team 24 &middot; SWE 363-02 &middot; React + Express + MongoDB. Demo listings are fictional; application changes are saved on the server.
           </p>
           <Link to="/guide" className="mt-3 inline-block text-sm font-semibold text-brand-text hover:underline">
             Open the requirements guide
@@ -683,7 +683,7 @@ export function AppLayout() {
         </ErrorBoundary>
       </main>
       <Footer />
-      <PrototypeTools />
+      {import.meta.env.DEV && <PrototypeTools />}
     </div>
   );
 }
