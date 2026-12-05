@@ -56,3 +56,26 @@ _To be completed by Member 3._
 ### Member 4 – Mahdi Al Hashem (Administrator portal)
 
 _To be completed by Member 4._
+
+## Phase 6 – Deployment
+
+Production secrets (the MongoDB Atlas connection string, Vercel settings) were never shared with any AI tool:
+they were entered only in the git-ignored `.env.production.local` file and in Vercel's environment variables.
+
+### Member 1 – Abdullah Ewidah (Deployment, HTTPS, CORS, performance)
+
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Planned the Vercel + MongoDB Atlas deployment; split the JavaScript bundle by page and found that `NODE_ENV` in `.env` made the build ship React's development version; moved the theme script to a file so a strict Content-Security-Policy could be used; wrote `vercel.json` (rewrites, security and cache headers); tested the production build with the production headers in a browser; drafted the deployment guide. All output was reviewed by the member. | `vercel.json`, `vite.config.ts`, `index.html`, `public/theme-init.js`, `src/App.tsx`, `src/ui/layout.tsx`, `src/pages/public.tsx`, `.env.example`, `README.md`, `AI_USAGE.md` |
+
+### Member 2 – Naser Almasoud
+
+_To be completed by Member 2._
+
+### Member 3 – Turki Andous
+
+_To be completed by Member 3._
+
+### Member 4 – Mahdi Al Hashem
+
+_To be completed by Member 4._
