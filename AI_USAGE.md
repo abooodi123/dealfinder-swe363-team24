@@ -78,9 +78,11 @@ they were entered only in the git-ignored `.env.production.local` file and in Ve
 |---|---|---|
 | Claude (Anthropic, Claude Opus 5.5 model) | Read the Milestone 6 brief and the team work division; wrote `scripts/check-live-accounts.mjs`, a live check of login, session cookie and expiry, `/api/me`, favorites, reviews and the rating count, role restrictions, reset links and logout (tested against a small fake API, because the AI workspace cannot reach the live site); wrote the README notes on demo accounts, the live check, the requirements test checklist (FR01, FR06, FR07, FR09 and the shopper side of FR22, desktop and phone), login security settings and known issues with fixes; drafted this entry. The member reviewed the changes before they were committed; the AI could not reach the live site, so the member carries out the live check and the requirements tests there. No production secret was shared. | `scripts/check-live-accounts.mjs`, `README.md`, `AI_USAGE.md` |
 
-### Member 3 – Turki Andous
+### Member 3 – Turki Andous (Owner workflows on the live site and usage video)
 
-_To be completed by Member 3._
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Wrote a list of things to show in the usage video and the narration script; recorded the app footage for the video from the live site (nothing was submitted or saved); edited the video and synced it with the narration I recorded in my own voice. I reviewed the video and can explain all of it. | Usage video (submitted on Blackboard, not in the repository), `AI_USAGE.md`, `docs/ai-declarations/` |
 
 ### Member 4 – Mahdi Al Hashem
 
