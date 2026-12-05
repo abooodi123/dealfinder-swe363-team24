@@ -16,6 +16,7 @@ import authRoutes from "./auth.routes.js";
 import meRoutes from "./me.routes.js";
 import reviewRoutes from "./reviews.routes.js";
 import ownerRoutes from "./owner.routes.js";
+import adminRoutes from "./admin.routes.js";
 
 const router = Router();
 
@@ -44,5 +45,6 @@ router.use(authRoutes);
 router.use(meRoutes);
 router.use(reviewRoutes);
 router.use(ownerRoutes);
+router.use(adminRoutes);
 
 export default router;
