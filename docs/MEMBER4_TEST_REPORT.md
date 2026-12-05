@@ -1,58 +1,68 @@
-# Member 4 verification report
+# Member 4 - post-commit verification and Vercel correction
 
-Date: 5 December 2026. Scope: the supplied Members 1-3 project plus Mahdi's Member 4 implementation. Results below are from the code in this handoff, using real MongoDB and the production front-end build.
+Date: 5 December 2026. Reviewed upload: `dealfinder-swe363-team24-main (5).zip`.
 
-| Check | Result |
-|---|---|
-| Production TypeScript/Vite build | PASS |
-| Full API regression suite (all members) | **131 passed / 0 failed**, 37 suites |
-| Dedicated Member 4 API cases | **17 passed** within the full suite |
-| Browser workflow checks | **13 passed / 0 failed** |
-| Administrator read-only smoke script against local integrated app | **13 passed** |
-| Phone layout | All **11 administrator routes** fit **375 px** without page overflow |
-| Browser JavaScript | No uncaught page errors during the verified workflows |
-| Theme | Mobile theme toggle exercised |
+## File review
 
-## What the tests establish
+All required runtime files from the completed implementation were uploaded correctly and matched the previously tested source. The omitted changed-file list and verification screenshots/logs are optional and do not block the application.
 
-- Guests and non-admin roles cannot use any administrator API area; normal administrator login uses the existing real session cookie.
-- Submission approval persists, is readable through the owner's API, and publishes the listing in the public API. Repeated decisions return 409. Concurrent competing claim decisions have one winner and reject the competing claim.
-- Requests for corrections/rejection validate feedback, update the same application/store records, create audit entries and notify owners.
-- Store creation/editing validates URLs, category, owner email and duplicates. Disabling removes public visibility/features; an owner cannot reactivate an admin-disabled listing. Deletion requires exact-name confirmation and cleans the tested dependent collections/favorites.
-- Categories reject case-insensitive duplicates, reorder public browsing, hide/show and require reassignment before deleting a category in use.
-- Review hide/restore/delete recalculates public ratings. A dedicated imported-rating test prevents double counting/removal; keeping a review dismisses its reports.
-- Featured schedules enforce eligibility, dates, duplicate overlap and the capacity of three per place. Ending a schedule frees its place immediately.
-- Analytics aggregates real recorded activity; date/category filters match the CSV. Invalid/reversed/future/incomplete date ranges are refused.
-- Support reads clear administrator unread status; replies, notifications and open/close transitions persist into the owner's portal.
-- Real browser checks exercise create/edit/disable/restore/delete, approval after reload, duplicate-category validation, moderation, featured scheduling, analytics/CSV and support after reload.
+Two documentation/configuration omissions were found: Member 4's Phase 5 and Phase 6 sections in `AI_USAGE.md` had reverted to placeholders, and the optional test-artifact/cookie ignore patterns were absent. Both are restored in this update. Other members' AI entries are preserved.
 
-## Verification environment
-
-Node.js 24.22.3, MongoDB 7.0.14, Python Playwright with Chrome Headless Shell 158. Tests used disposable LOCAL databases, seeded with the project's fictional data. Browser checks served the production `dist` build through the existing Express app. No production content was created, edited or deleted during this verification.
-
-`npm run build` retains a pre-existing non-fatal Vite warning: `system.tsx` is imported both statically (Access denied) and lazily (Guide), so it remains in the shared chunk. The build succeeds.
-
-## Existing live deployment - baseline, before this update
+## Actual live results before the correction
 
 Target: https://dealfinder-swe363-team24.vercel.app
 
-| Request | Observed result |
+| Check | Result |
 |---|---|
-| Home page | HTTP 200, HTTPS, HSTS present; public content rendered in Cloud Browser |
-| `/admin/queue` | HTTP 200 front-end deep link |
-| `/api/health` | HTTP 200, `db: connected` |
-| `/api/admin/dashboard` | HTTP 404 `ROUTE_NOT_FOUND` - previous code has no administrator router |
+| Database health | 200, connected |
+| Guest GET /api/admin/dashboard | 401, as required |
+| Demo administrator login | 200 |
+| Authenticated GET /api/admin/dashboard | 400: unrecognized query key `path` |
+| Authenticated GET /api/admin/categories | 400: unrecognized query key `path` |
+| Authenticated GET /api/admin/applications?limit=1 | 200 |
+| Authenticated GET /api/admin/featured/options | 200 |
 
-The new administrator code is **locally verified and not yet published**. No authenticated GitHub access or Vercel deployment access was available. After merging/deploying, run `npm run check:live:admin`; the local pass above is not a claim that the old live deployment passes it.
+This confirms the administrator router has been deployed. Vercel forwards internal rewrite metadata as a query parameter, such as `?path=admin/dashboard`. My original `emptyQuery` schema rejected unknown keys, causing two no-input administrator GET endpoints to fail.
 
-## Remaining team items and solutions
+## Correction
 
-1. Merge/deploy Member 4 and repeat smoke checks on the real URL. Solution: apply the included patch, commit/push from Mahdi's account, review/merge, wait for Vercel, then run the supplied read-only smoke script.
-2. Existing Member 2 issue: no outbound email provider is configured. Live activation/password-reset email delivery needs the team's email-service configuration. Solution: configure the chosen provider privately and connect the existing link-generation service to delivery; preserve token/expiry rules. This remains a team issue documented in the original README, not a completed Member 4 fix.
-3. Existing shopper-side report button may reappear after reload even when already reported; the server still prevents duplicate reports. Solution: return a per-user `reportedByMe` flag from the public review endpoint and use it in the shopper UI.
-4. Imported seed applications can have a proof filename but no GridFS file. The admin UI explicitly labels the missing uploaded file. Solution: have the demo owner upload current evidence through the existing protected upload flow before a demonstration that requires opening the actual file.
-5. Complete signed declarations/full evidence and include the team's short usage video for Phase 6. No signatures or claims of personal review were supplied by the agent.
+File: `server/validators/admin.validators.js`
 
-## Artifacts
+```js
+// Vercel forwards rewrite metadata such as ?path=admin/dashboard. These GET
+// endpoints use no query inputs; discard extras, like our other GET schemas.
+export const emptyQuery = z.object({});
+```
 
-The full handoff includes text logs, baseline HTTP results and final desktop/mobile screenshots in `docs/verification/`. The separate evidence starter includes the generated code and verification artifacts. It is not complete conversation evidence; export the full unedited chat and combine every member's evidence before Blackboard submission.
+No query fields from these endpoints are used by the application. Extra metadata is discarded. Server authentication, administrator permissions, request-body validation and the other typed query schemas remain enforced.
+
+A regression case in `server/tests/admin.test.js` requests both affected endpoints with the real forwarded `path` parameter. It failed with 400 before the fix and passes with 200 after it.
+
+## Verified results
+
+| Check | Result |
+|---|---|
+| Build of the committed project | PASS |
+| Regression before correction | Reproduced the live 400 failure |
+| Full API suite after correction, real isolated MongoDB | **132 passed, 0 failed; 37 suites** |
+| Dedicated administrator cases | **18 passed**, including forwarded-query coverage |
+| UI changes in this correction | None; the previous 13 local browser checks cover the same UI files |
+| Live verification after correction | Pending the member's next commit and automatic Vercel deployment |
+
+The previous browser run verified all 11 administrator routes at 375 px, theme toggle, persistence and no uncaught JavaScript errors. It is historical browser evidence, not a claim that the corrected code is already deployed.
+
+## Next actions
+
+1. Commit all seven files in `project-updates/` from the correction ZIP, preserving their repository-relative paths.
+2. Wait for the existing Vercel integration to deploy the commit to Production. No new project, environment variable or database reseeding is required for this fix.
+3. Run `npm run check:live:admin`. The expected successful result is 13 read-only smoke checks passed. This script logs in/out but does not create/edit/delete application content.
+4. Check the administrator dashboard and categories in the browser. Then verify submission/approval/public listing, review/moderation/rating updates, owner/admin support and CSV export on appropriate test data.
+5. Complete each phase's individual/team AI declarations and full unedited evidence; include the team usage video for Phase 6. The agent has not signed or attested personal understanding for any member.
+
+## Existing team issues retained for follow-up
+
+- Outbound activation/password-reset email is not configured. The team should connect its selected email provider privately to the existing token/link service before the presentation.
+- Shopper review-report state may reset visually after reload; the server prevents duplicate reports. Return/use `reportedByMe` for a complete UI fix.
+- Imported demo applications may reference proof filenames without an uploaded GridFS file. The admin UI labels this; use current owner-uploaded evidence when demonstrating file downloads.
+
+Original source/test artifacts remain in the earlier completed handoff. This correction ZIP adds before/after API logs under `test-evidence/`; retain these with the full chat and updated code in Blackboard evidence. Do not substitute this report for full conversation exports.
