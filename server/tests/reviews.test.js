@@ -90,7 +90,8 @@ test("nobody else can edit or delete a review (404)", async () => {
 });
 
 test("reporting a review: once per user, not your own, Other needs a note", async () => {
-  const seedReview = await Review.findOne({ storeId: "urban-nest" }).lean();
+  // Select a fixture this owner has not reported; MongoDB does not promise findOne order.
+  const seedReview = await Review.findOne({ storeId: "urban-nest", "flags.by": { $ne: "u-faisal" } }).lean();
   const owner = await loginAs(OWNER);
   const url = `/api/reviews/${seedReview._id}/reports`;
 
