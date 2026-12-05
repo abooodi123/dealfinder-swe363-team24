@@ -424,15 +424,16 @@ DealFinder runs on **[Vercel](https://vercel.com)** (React app + Express API, on
 database on **[MongoDB Atlas](https://www.mongodb.com/atlas)**. Both are free for this project.
 
 ```
-Browser ── HTTPS ──> Vercel (Frankfurt, fra1)
+Browser ── HTTPS ──> Vercel (Singapore, sin1)
                       ├── /assets/*, /index.html ... static React build (dist/), cached by Vercel's CDN
                       └── /api/*  ───────────────── api/index.js -> Express app (server/app.js)
-                                                     └── TLS ──> MongoDB Atlas (AWS Frankfurt, eu-central-1)
+                                                     └── TLS ──> MongoDB Atlas (AWS Singapore, ap-southeast-1)
 ```
 
 ### 1. MongoDB Atlas
 
-1. Create a free account and a free **M0** cluster on AWS, region **Frankfurt (eu-central-1)**, next to the Vercel function.
+1. Create a free account and a free **M0** cluster on AWS. Ours is in **Singapore (ap-southeast-1)**; the Vercel function runs in the
+   same region (`regions` in `vercel.json`), so each database query is a short trip. If you use another region, change `regions` to match.
 2. *Database Access* → add a database user with a generated strong password and the role *Read and write to any database*.
 3. *Network Access* → add `0.0.0.0/0`. Vercel functions do not have fixed IP addresses; the connection is still
    protected by TLS and the database password.
@@ -449,7 +450,7 @@ Browser ── HTTPS ──> Vercel (Frankfurt, fra1)
 
 1. Sign in to Vercel with GitHub and choose **Add New → Project → Import** `dealfinder-swe363-team24`.
 2. Vercel reads `vercel.json`: framework Vite, build `npm run build`, output `dist`, API function `api/index.js`
-   in region `fra1`. Keep these settings.
+   in region `sin1`. Keep these settings.
 3. *Environment Variables* (Production and Preview): `MONGODB_URI` = the Atlas string. Nothing else is required
    (Vercel sets `NODE_ENV=production`; `CLIENT_ORIGIN` is not needed because the app and API share one domain).
 4. **Deploy.** Every push to `main` deploys the live site; every pull request gets its own preview URL.
