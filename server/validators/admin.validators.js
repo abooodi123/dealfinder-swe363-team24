@@ -19,7 +19,9 @@ const page = {
 };
 const q = text(0, 100).default("");
 export const recordParams = z.object({ id });
-export const emptyQuery = z.object({}).strict();
+// Vercel forwards rewrite metadata such as ?path=admin/dashboard. These GET
+// endpoints use no query inputs; discard extras, like our other GET schemas.
+export const emptyQuery = z.object({});
 export const emptyBody = z.object({}).strict();
 export const listQuery = z.object({ ...page, q });
 export const applicationQuery = listQuery.extend({
