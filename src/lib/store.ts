@@ -14,6 +14,7 @@ import { useSyncExternalStore } from "react";
 import type { AppData, Role, User } from "./types";
 import { createSeed, DATA_VERSION, DEMO_ACCOUNTS } from "./seed";
 import { todayISO } from "./format";
+import { api, ApiError } from "./api";
 
 const STORAGE_KEY = "dealfinder.data";
 const PENDING_FAVORITE_KEY = "dealfinder.pendingFavorite";
@@ -105,38 +106,66 @@ export function nextNumber(): number {
 }
 
 /* ------------------------------------------------------------------ */
-/* Session (shared by every member - the screens belong to Member 2)   */
+/* Session (shared by every member - Member 2)                         */
 /* ------------------------------------------------------------------ */
+/*
+ * The server decides who is logged in (session cookie, see server/middleware/auth.js).
+ * After login, and when the app starts, the server's user is copied into this store,
+ * so useCurrentUser() and the pages that still use prototype data keep working.
+ */
 
-export type LoginResult = { ok: true; user: User } | { ok: false; error: string };
+export type LoginResult =
+  | { ok: true; user: User }
+  | { ok: false; code: string; error: string; activationLink?: string };
 
-/** Check credentials and start a session (FR01, FR09). */
-export function login(email: string, password: string): LoginResult {
-  const user = state.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-  if (!user || user.password !== password) {
-    return { ok: false, error: "The email or password is incorrect." };
-  }
-  if (!user.activated) {
-    return { ok: false, error: "Please activate your account first. We sent the link to your email." };
-  }
-  if (user.suspended) {
-    return { ok: false, error: "This account has been suspended. Please contact DealFinder support." };
-  }
+/** Copies the server's user into the store and marks them as signed in. */
+function setSessionUser(serverUser: Omit<User, "password">) {
   update((d) => {
-    d.session = { userId: user.id };
+    const local = d.users.find((u) => u.id === serverUser.id);
+    if (local) Object.assign(local, serverUser);
+    else d.users.push({ ...serverUser, password: "" });
+    d.session = { userId: serverUser.id };
   });
-  return { ok: true, user };
 }
 
-/** End the session. */
+function clearSession() {
+  if (state.session) update((d) => void (d.session = null));
+}
+
+/** Logs in on the server (FR01, FR09). */
+export async function login(email: string, password: string): Promise<LoginResult> {
+  try {
+    const { user } = await api.post<{ user: User }>("/auth/login", { email, password });
+    setSessionUser(user);
+    return { ok: true, user: getData().users.find((u) => u.id === user.id)! };
+  } catch (err) {
+    const e = err instanceof ApiError ? err : new ApiError(0, "NETWORK_ERROR", "Please try again.");
+    const activationLink = (e.details as { activationLink?: string } | undefined)?.activationLink;
+    return { ok: false, code: e.code, error: e.message, activationLink };
+  }
+}
+
+/** Logs out on the server and in this browser. */
 export function logout(): void {
-  update((d) => {
-    d.session = null;
-  });
+  clearSession();
+  api.post("/auth/logout").catch(() => {});
 }
+
+/** When the app starts: ask the server who is logged in (the cookie may have expired). */
+export async function restoreSession(): Promise<void> {
+  try {
+    const { user } = await api.get<{ user: User }>("/me");
+    setSessionUser(user);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) clearSession();
+  }
+}
+
+// Check the session once when the app loads.
+if (typeof window !== "undefined") void restoreSession();
 
 /** Prototype tools: sign in as one of the demo accounts. */
-export function loginAsDemo(role: Role): LoginResult {
+export function loginAsDemo(role: Role): Promise<LoginResult> {
   const account = DEMO_ACCOUNTS[role];
   return login(account.email, account.password);
 }

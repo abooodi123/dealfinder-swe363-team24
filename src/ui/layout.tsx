@@ -465,8 +465,8 @@ export function PrototypeTools() {
   const toast = useToast();
   const [theme, toggleTheme] = useTheme();
 
-  const signIn = (role: Role) => {
-    const result = loginAsDemo(role);
+  const signIn = async (role: Role) => {
+    const result = await loginAsDemo(role);
     if (result.ok) {
       setOpen(false);
       toast({ title: `Signed in as ${result.user.name}`, description: ROLE_LABEL[role] });
