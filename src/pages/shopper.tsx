@@ -2,45 +2,43 @@
  * Shopper pages - Member 2 (Authentication and Shopper Features).
  *
  * Wireframes: W05 (review), W06 (favorites), W07 (profile). Requirements: FR01, FR06, FR07.
- * Ready to use: toggleFavorite() in src/lib/store.ts, StoreCard / StoreRow / FavoriteButton /
- * ReviewItem / LoginPrompt in src/ui/shared.tsx, containsContactDetails() in src/lib/format.ts,
- * storeRating() / visibleReviews() in src/lib/selectors.ts.
+ * Data comes from the Express API: /api/me, /api/me/favorites, /api/stores/:id/reviews, /api/reviews/:id.
  */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, CircleAlert, CircleCheck, Flag, Heart, Pencil, Search, Star, Trash2, TriangleAlert } from "lucide-react";
-import type { Review, Store } from "../lib/types";
-import { getData, toggleFavorite, update, useCurrentUser, useData } from "../lib/store";
-import { getStore, isPublicStore, storeRating } from "../lib/selectors";
+import type { PublicStore, Review, Store, User } from "../lib/types";
+import { api, apiRequest, ApiError, clearApiCache, useApi } from "../lib/api";
+import type { StoreDetails } from "../lib/publicApi";
+import { clearSession, setSessionUser, toggleFavorite, useCurrentUser } from "../lib/store";
 import { cn, containsContactDetails, isStrongPassword, isValidEmail, plural } from "../lib/format";
-import { useDocumentTitle, useSimulatedLoading } from "../lib/hooks";
-import { Alert, Button, Card, Container, EmptyState, Field, Input, Modal, PageHeader, Select, TextArea, useToast } from "../ui/kit";
+import { useDocumentTitle } from "../lib/hooks";
+import { Alert, Button, Card, Container, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, TextArea, useToast } from "../ui/kit";
 import { LoginPrompt, RatingInline, StoreCard, StoreCardSkeleton, StoreLogo } from "../ui/shared";
-import { PasswordInput, PasswordRules, isValidPhone, wait } from "./auth";
+import { PasswordInput, PasswordRules, isValidPhone } from "./auth";
 
 /* ============================== Favorites ============================= */
 
 type FavoriteSort = "recent" | "name" | "rating";
 
-/** W06-1, FR06: the shopper's saved stores with filter, sort, remove and undo. */
+/** W06-1, FR06: the shopper's saved stores (from the API) with filter, sort, remove and undo. */
 export function FavoritesPage() {
   useDocumentTitle("My favorites");
-  const data = useData();
   const user = useCurrentUser()!; // the route only lets shoppers in
   const toast = useToast();
-  const loading = useSimulatedLoading();
+  const { data, error, loading, reload } = useApi<{ items: PublicStore[]; unavailable: { id: string; name: string | null }[] }>("/me/favorites");
   const [category, setCategory] = useState("all");
   const [sort, setSort] = useState<FavoriteSort>("recent");
 
-  // Newest saves are at the end of the list, so reverse it for "Recently saved".
-  const saved = [...user.favorites].reverse().map((id) => ({ id, store: getStore(data, id) }));
-  const available = saved.filter((x): x is { id: string; store: Store } => !!x.store && isPublicStore(x.store));
-  const unavailable = saved.filter((x) => !x.store || !isPublicStore(x.store));
-  const usedCategories = data.categories.filter((c) => available.some((x) => x.store.categoryId === c.id));
+  // user.favorites changes at once when a heart is pressed, so removed stores disappear without reloading.
+  const saved = new Set(user.favorites);
+  const available = (data?.items ?? []).filter((s) => saved.has(s.id));
+  const unavailable = (data?.unavailable ?? []).filter((s) => saved.has(s.id));
+  const usedCategories = [...new Map(available.flatMap((s) => (s.category ? [[s.category.id, s.category]] : []))).values()];
 
-  let shown = available.map((x) => x.store).filter((st) => category === "all" || st.categoryId === category);
+  let shown = available.filter((st) => category === "all" || st.categoryId === category);
   if (sort === "name") shown = [...shown].sort((a, b) => a.name.localeCompare(b.name));
-  if (sort === "rating") shown = [...shown].sort((a, b) => (storeRating(data, b).average ?? 0) - (storeRating(data, a).average ?? 0));
+  if (sort === "rating") shown = [...shown].sort((a, b) => (b.rating.average ?? 0) - (a.rating.average ?? 0));
 
   const removeUnavailable = (id: string, name: string) => {
     toggleFavorite(id);
@@ -51,7 +49,7 @@ export function FavoritesPage() {
     <Container className="py-8 sm:py-12">
       <PageHeader
         title="My favorites"
-        subtitle={loading ? "Loading your saved stores…" : `${plural(user.favorites.length, "saved store")}. Press the heart on a card to remove it.`}
+        subtitle={loading && !data ? "Loading your saved stores…" : `${plural(user.favorites.length, "saved store")}. Press the heart on a card to remove it.`}
         actions={
           <Button to="/explore" icon={<Search className="size-4" />}>
             Find more stores
@@ -59,7 +57,16 @@ export function FavoritesPage() {
         }
       />
 
-      {loading ? (
+      {error && (
+        <Alert tone="bad" title="Could not load your favorites" className="mt-8">
+          {error.message}{" "}
+          <Button size="sm" variant="ghost" onClick={reload}>
+            Try again
+          </Button>
+        </Alert>
+      )}
+
+      {loading && !data ? (
         <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
           {Array.from({ length: 3 }, (_, i) => (
             <StoreCardSkeleton key={i} />
@@ -131,13 +138,13 @@ export function FavoritesPage() {
               </h2>
               <p className="mt-1 text-sm text-muted">These stores were hidden or removed by the store or by DealFinder.</p>
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {unavailable.map(({ id, store }) => (
+                {unavailable.map(({ id, name }) => (
                   <Card key={id} className="flex items-center gap-3 border-dashed p-4">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-surface-3 text-muted">
                       <TriangleAlert className="size-5" aria-hidden />
                     </span>
-                    <p className="min-w-0 flex-1 truncate font-semibold">{store?.name ?? "Removed store"}</p>
-                    <Button size="sm" variant="soft-danger" onClick={() => removeUnavailable(id, store?.name ?? "The store")}>
+                    <p className="min-w-0 flex-1 truncate font-semibold">{name ?? "Removed store"}</p>
+                    <Button size="sm" variant="soft-danger" onClick={() => removeUnavailable(id, name ?? "The store")}>
                       Remove
                     </Button>
                   </Card>
@@ -173,6 +180,12 @@ export function ProfilePage() {
   );
 }
 
+/** Shows the server's field errors next to the inputs, or a toast for other problems. */
+function showError(err: unknown, setErrors: (errors: Record<string, string>) => void, toast: ReturnType<typeof useToast>) {
+  if (err instanceof ApiError && Array.isArray(err.details)) setErrors(err.fieldErrors());
+  else toast({ tone: "bad", title: "Not saved", description: err instanceof ApiError ? err.message : "Please try again." });
+}
+
 /** Card with a title and short description, used by every profile section. */
 function Section({ title, description, children, danger }: { title: string; description?: ReactNode; children: ReactNode; danger?: boolean }) {
   return (
@@ -206,19 +219,15 @@ function DetailsSection() {
     setErrors(found);
     if (Object.keys(found).length) return;
     setBusy(true);
-    await wait(450);
-    update((d) => {
-      const u = d.users.find((x) => x.id === user.id);
-      if (!u) return;
-      u.name = v.name.trim();
-      if (owner) {
-        u.businessName = v.businessName.trim();
-        u.phone = v.phone.trim();
-      }
-    });
-    setV((s) => ({ ...s, name: s.name.trim(), businessName: s.businessName.trim(), phone: s.phone.trim() }));
+    try {
+      const { user: saved } = await api.patch<{ user: User }>("/me", owner ? v : { name: v.name });
+      setSessionUser(saved);
+      setV({ name: saved.name, businessName: saved.businessName ?? "", phone: saved.phone ?? "" });
+      toast({ title: "Your details were saved" });
+    } catch (err) {
+      showError(err, setErrors, toast);
+    }
     setBusy(false);
-    toast({ title: "Your details were saved" });
   };
 
   return (
@@ -277,21 +286,21 @@ function EmailSection() {
     if (!next) found.email = "Enter the new email address.";
     else if (!isValidEmail(next)) found.email = "Enter a valid email address, like name@example.com.";
     else if (next.toLowerCase() === user.email.toLowerCase()) found.email = "This is already your email address.";
-    else if (getData().users.some((u) => u.email.toLowerCase() === next.toLowerCase())) found.email = "Another account already uses this email address.";
     if (!password) found.password = "Enter your current password to confirm.";
-    else if (password !== user.password) found.password = "Your current password is not correct.";
     setErrors(found);
     if (found.email || found.password) return;
     setBusy(true);
-    await wait(500);
-    update((d) => {
-      const u = d.users.find((x) => x.id === user.id);
-      if (u) u.email = next;
-    });
+    try {
+      const { user: saved } = await api.put<{ user: User }>("/me/email", { email: next, password });
+      setSessionUser(saved);
+      setEmail("");
+      setPassword("");
+      toast({ title: "Email address updated", description: `Log in with ${saved.email} from now on.` });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "EMAIL_TAKEN") setErrors({ email: err.message });
+      else showError(err, setErrors, toast);
+    }
     setBusy(false);
-    setEmail("");
-    setPassword("");
-    toast({ title: "Email address updated", description: `Log in with ${next} from now on.` });
   };
 
   return (
@@ -323,7 +332,6 @@ function EmailSection() {
 }
 
 function PasswordSection() {
-  const user = useCurrentUser()!;
   const toast = useToast();
   const [v, setV] = useState({ current: "", next: "", confirm: "" });
   const [errors, setErrors] = useState<Partial<Record<keyof typeof v, string>>>({});
@@ -333,22 +341,21 @@ function PasswordSection() {
     e.preventDefault();
     const found: typeof errors = {};
     if (!v.current) found.current = "Enter your current password.";
-    else if (v.current !== user.password) found.current = "Your current password is not correct.";
     if (!isStrongPassword(v.next)) found.next = "Choose a stronger password: every rule below must be met.";
-    else if (v.next === user.password) found.next = "The new password must be different from the current one.";
     if (!v.confirm) found.confirm = "Type the new password again.";
     else if (v.confirm !== v.next) found.confirm = "The two passwords do not match.";
     setErrors(found);
     if (Object.keys(found).length) return;
     setBusy(true);
-    await wait(500);
-    update((d) => {
-      const u = d.users.find((x) => x.id === user.id);
-      if (u) u.password = v.next;
-    });
+    try {
+      await api.put("/me/password", { currentPassword: v.current, newPassword: v.next });
+      setV({ current: "", next: "", confirm: "" });
+      toast({ title: "Password changed", description: "Other browsers were logged out." });
+    } catch (err) {
+      // The server reports a wrong current password as field "password".
+      showError(err, (e) => setErrors({ current: e.password, next: e.newPassword }), toast);
+    }
     setBusy(false);
-    setV({ current: "", next: "", confirm: "" });
-    toast({ title: "Password changed", description: "Use the new password the next time you log in." });
   };
 
   const set = (key: keyof typeof v) => (value: string) => setV((s) => ({ ...s, [key]: value }));
@@ -375,23 +382,7 @@ function PasswordSection() {
   );
 }
 
-/** Removes the account and signs out. Reviews stay on the stores but are no longer linked to a person. */
-function deleteAccount(userId: string) {
-  update((d) => {
-    d.users = d.users.filter((u) => u.id !== userId);
-    for (const r of d.reviews) {
-      if (r.userId === userId) {
-        r.userId = null;
-        r.userName = "Former member";
-      }
-    }
-    if (d.session?.userId === userId) d.session = null;
-  });
-}
-
 function DeleteAccountSection() {
-  const user = useCurrentUser()!;
-  const data = useData();
   const navigate = useNavigate();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -399,12 +390,11 @@ function DeleteAccountSection() {
   const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  // Owners must hand over or close their live stores through support first.
-  const liveStores = data.stores.filter((s) => s.ownerId === user.id && s.approval === "approved" && s.listing !== "closed");
-  const pendingDelete = useRef<string | null>(null);
+  const deleted = useRef(false);
+  // Forget the user only after leaving this page; otherwise this signed-in-only page would redirect to Log in.
   useEffect(
     () => () => {
-      if (pendingDelete.current) deleteAccount(pendingDelete.current);
+      if (deleted.current) clearSession();
     },
     [],
   );
@@ -417,14 +407,16 @@ function DeleteAccountSection() {
   };
 
   const confirmDelete = async () => {
-    if (password !== user.password) return setError("Your password is not correct.");
     setBusy(true);
-    await wait(700);
-    // Leave the page first. The account is removed when this page closes (see the effect above),
-    // otherwise this signed-in-only page would send us to Log in as soon as the session ends.
-    pendingDelete.current = user.id;
-    navigate("/", { replace: true });
-    toast({ title: "Your account was deleted", description: "We are sorry to see you go." });
+    try {
+      await apiRequest("DELETE", "/me", { body: { password } });
+      deleted.current = true;
+      navigate("/", { replace: true });
+      toast({ title: "Your account was deleted", description: "We are sorry to see you go." });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
+      setBusy(false);
+    }
   };
 
   return (
@@ -433,19 +425,9 @@ function DeleteAccountSection() {
       title="Delete account"
       description="This permanently removes your profile and favorites. Your reviews stay on the stores as “Former member”."
     >
-      {liveStores.length > 0 ? (
-        <Alert tone="warn" title="Close or hand over your stores first">
-          You still manage {liveStores.map((s) => s.name).join(", ")}.{" "}
-          <Link to="/portal/support" className="font-semibold underline">
-            Contact support
-          </Link>{" "}
-          to transfer or close {liveStores.length === 1 ? "it" : "them"} before deleting your account.
-        </Alert>
-      ) : (
-        <Button variant="soft-danger" icon={<Trash2 className="size-4" />} onClick={() => setOpen(true)}>
-          Delete my account…
-        </Button>
-      )}
+      <Button variant="soft-danger" icon={<Trash2 className="size-4" />} onClick={() => setOpen(true)}>
+        Delete my account…
+      </Button>
       <Modal
         open={open}
         onClose={close}
@@ -530,22 +512,12 @@ function StarPicker({ value, onChange, invalid }: { value: number; onChange: (va
 
 /** W05-1, W05-2, FR07: write a new review or edit your own. */
 export function WriteReviewPage() {
-  const { storeId } = useParams();
-  const data = useData();
-  const user = useCurrentUser()!; // the route only lets shoppers in
-  const navigate = useNavigate();
-  const toast = useToast();
-  const store = getStore(data, storeId);
-  const existing = store ? data.reviews.find((r) => r.storeId === store.id && r.userId === user.id) : undefined;
+  const { storeId = "" } = useParams();
+  const details = useApi<StoreDetails>(`/stores/${storeId}`);
+  const mine = useApi<{ review: Review | null }>(`/stores/${storeId}/reviews/mine`);
+  useDocumentTitle("Write a review");
 
-  const [rating, setRating] = useState(existing?.rating ?? 0);
-  const [comment, setComment] = useState(existing?.comment ?? "");
-  const [errors, setErrors] = useState<{ rating?: string; comment?: string }>({});
-  const [busy, setBusy] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  useDocumentTitle(existing ? "Edit your review" : "Write a review");
-
-  if (!store || !isPublicStore(store)) {
+  if (details.error?.status === 404) {
     return (
       <Container className="py-16">
         <EmptyState
@@ -562,9 +534,44 @@ export function WriteReviewPage() {
       </Container>
     );
   }
+  const error = details.error ?? mine.error;
+  if (error) {
+    return (
+      <Container className="py-16">
+        <Alert tone="bad" title="Could not load this page">
+          {error.message}
+        </Alert>
+      </Container>
+    );
+  }
+  if (!details.data || !mine.data) {
+    return (
+      <Container className="flex justify-center py-24">
+        <Spinner label="Loading" />
+      </Container>
+    );
+  }
+  return <ReviewForm store={details.data.store} existing={mine.data.review ?? undefined} />;
+}
 
-  const rated = storeRating(data, store);
+/** The form itself, shown once the store and your existing review (if any) are loaded. */
+function ReviewForm({ store, existing }: { store: PublicStore; existing?: Review }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [rating, setRating] = useState(existing?.rating ?? 0);
+  const [comment, setComment] = useState(existing?.comment ?? "");
+  const [errors, setErrors] = useState<{ rating?: string; comment?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const rated = store.rating;
   const trimmed = comment.trim();
+
+  /** After a change: forget the cached store page (new rating) and go back to it. */
+  const done = (title: string) => {
+    clearApiCache(`/stores/${store.id}`);
+    toast({ title, description: "The store's rating was updated." });
+    navigate(`/stores/${store.id}`);
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -577,41 +584,28 @@ export function WriteReviewPage() {
     setErrors(found);
     if (found.rating || found.comment) return;
     setBusy(true);
-    await wait(500);
-    update((d) => {
-      const mine = existing && d.reviews.find((r) => r.id === existing.id);
-      if (mine) {
-        mine.rating = rating;
-        mine.comment = trimmed;
-      } else {
-        // inBase: false so storeRating() adds it to the average straight away.
-        d.reviews.push({
-          id: `r-${Date.now()}`,
-          storeId: store.id,
-          userId: user.id,
-          userName: user.name,
-          rating,
-          comment: trimmed,
-          createdAt: Date.now(),
-          status: "visible",
-          inBase: false,
-          flags: [],
-        });
-      }
-    });
-    toast({ title: existing ? "Your review was updated" : "Thanks for your review", description: `It now appears on ${store.name}'s page.` });
-    navigate(`/stores/${store.id}`);
+    try {
+      const body = { rating, comment: trimmed };
+      if (existing) await api.patch(`/reviews/${existing.id}`, body);
+      else await api.post(`/stores/${store.id}/reviews`, body);
+      done(existing ? "Your review was updated" : "Thanks for your review");
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "VALIDATION_ERROR") setErrors(err.fieldErrors());
+      else toast({ tone: "bad", title: "Not saved", description: err instanceof ApiError ? err.message : "Please try again." });
+      setBusy(false);
+    }
   };
 
   const remove = async () => {
     if (!existing) return;
     setBusy(true);
-    await wait(400);
-    update((d) => {
-      d.reviews = d.reviews.filter((r) => r.id !== existing.id);
-    });
-    toast({ title: "Your review was deleted", description: "The store's rating was updated." });
-    navigate(`/stores/${store.id}`);
+    try {
+      await api.delete(`/reviews/${existing.id}`);
+      done("Your review was deleted");
+    } catch (err) {
+      toast({ tone: "bad", title: "Not deleted", description: err instanceof ApiError ? err.message : "Please try again." });
+      setBusy(false);
+    }
   };
 
   return (
@@ -747,7 +741,7 @@ const REPORT_REASONS = ["Spam or fake", "Offensive or abusive", "Not about this 
  * Buttons shown under each review on the Store details page.
  * The author gets Edit; everyone else can Report once (guests are asked to log in).
  */
-export function ReviewActions({ review, store }: { review: Review; store: Pick<Store, "id" | "name"> }) {
+export function ReviewActions({ review, store }: { review: Pick<Review, "id" | "userId" | "userName">; store: Pick<Store, "id" | "name"> }) {
   const user = useCurrentUser();
   const toast = useToast();
   const [prompt, setPrompt] = useState(false);
@@ -756,6 +750,7 @@ export function ReviewActions({ review, store }: { review: Review; store: Pick<S
   const [note, setNote] = useState("");
   const [errors, setErrors] = useState<{ reason?: string; note?: string }>({});
   const [busy, setBusy] = useState(false);
+  const [alreadyReported, setAlreadyReported] = useState(false);
 
   // Administrators moderate reviews from the admin portal instead.
   if (user?.role === "admin") return null;
@@ -767,8 +762,6 @@ export function ReviewActions({ review, store }: { review: Review; store: Pick<S
       </Button>
     );
   }
-
-  const alreadyReported = !!user && review.flags.some((f) => f.by === user.id);
 
   const close = () => {
     setOpen(false);
@@ -785,16 +778,18 @@ export function ReviewActions({ review, store }: { review: Review; store: Pick<S
     setErrors(found);
     if (found.reason || found.note) return;
     setBusy(true);
-    await wait(500);
-    update((d) => {
-      const r = d.reviews.find((x) => x.id === review.id);
-      if (r && !r.flags.some((f) => f.by === user.id)) {
-        r.flags.push({ by: user.id, byRole: user.role, reason, ...(note.trim() ? { note: note.trim() } : {}), at: Date.now() });
+    try {
+      await api.post(`/reviews/${review.id}/reports`, { reason, ...(note.trim() ? { note: note.trim() } : {}) });
+      toast({ title: "Thanks for the report", description: "Our moderators will take a look. The review stays visible until they decide." });
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === "ALREADY_REPORTED")) {
+        setBusy(false);
+        return toast({ tone: "bad", title: "Report not sent", description: err instanceof ApiError ? err.message : "Please try again." });
       }
-    });
+    }
     setBusy(false);
+    setAlreadyReported(true);
     close();
-    toast({ title: "Thanks for the report", description: "Our moderators will take a look. The review stays visible until they decide." });
   };
 
   return (

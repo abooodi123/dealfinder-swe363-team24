@@ -47,7 +47,9 @@ database needs no password; Atlas credentials stay in `.env` and in the hosting 
 
 ### Member 2 – Naser Almasoud (Accounts and shopper features)
 
-_To be completed by Member 2._
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude (Anthropic, Claude Opus 5.5 model) | Read the Milestone 5 and 6 briefs and the team work division; planned the account work in 9 steps; wrote the login sessions (MongoDB session store, httpOnly cookie, `loadUser`), sign-up, login, logout, activation and password-reset routes, the profile, favorites and review routes with their validation, and the Supertest tests; simplified the first version at the member's request; connected the Log in, Sign up, Activate, Reset password, Favorites, Profile and Write a review pages to the API and tested them in a browser at phone size; drafted the commit messages, this entry and the README API sections. The member reviewed each step's code before it was committed and pushed it from their own account. The AI workspace had no MongoDB, so the member ran the API tests (`npm run test:api`) on their own computer, where they passed; the AI checked the pages against simulated API answers. No database connection string or `.env` value was shared. | `server/utils/tokens.js`, `server/models/Session.js`, `server/models/AccountToken.js`, `server/models/index.js`, `server/middleware/auth.js`, `server/services/{session,auth,link,profile,favorites,reviews}.service.js`, `server/controllers/{auth,me,favorites,reviews}.controller.js`, `server/routes/{auth,me,reviews}.routes.js`, `server/routes/index.js`, `server/validators/{auth,review}.validators.js`, `server/tests/{auth,me,favorites,reviews}.test.js`, `server/config/env.js`, `server/seed/seedDatabase.js`, `.env.example`, `src/lib/store.ts`, `src/pages/auth.tsx`, `src/pages/shopper.tsx`, 2 lines each in `src/ui/layout.tsx` and `src/pages/system.tsx`, `README.md`, `AI_USAGE.md` |
 
 ### Member 3 – Turki Andous (Store owner portal)
 

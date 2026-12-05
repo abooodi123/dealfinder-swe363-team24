@@ -57,3 +57,17 @@ export const forgotPasswordBody = z.object({ email });
 
 /** POST /api/auth/reset-password */
 export const resetPasswordBody = z.object({ token, password: newPassword });
+
+/** PATCH /api/me - change your details (business name and phone are for store owners) */
+export const updateProfileBody = z
+  .object({ name: name.optional(), businessName: businessName.optional(), phone: phone.optional() })
+  .refine((v) => Object.keys(v).length > 0, "Send at least one field to change.");
+
+/** PUT /api/me/email */
+export const changeEmailBody = z.object({ email, password });
+
+/** PUT /api/me/password */
+export const changePasswordBody = z.object({ currentPassword: password, newPassword });
+
+/** DELETE /api/me */
+export const deleteAccountBody = z.object({ password });

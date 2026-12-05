@@ -2,25 +2,21 @@
  * Authentication pages - Member 2 (Authentication and Shopper Features).
  * Wireframes: W01-1 to W01-7. Requirements: FR01, FR09.
  *
- * The prototype has no mail server, so the links that would arrive by email
- * (activation and password reset) are shown in a "Prototype" box on screen.
- * A link carries a small token: the email address and the time it was created,
- * so the pages can tell valid, expired and unknown links apart.
+ * Every form calls the Express API (/api/auth/...). There is no email service, so the
+ * activation and reset links returned by the API are shown in a "Prototype" box.
  */
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CircleCheck, Clock, KeyRound, LogIn, MailCheck, TriangleAlert, UserPlus } from "lucide-react";
+import { CircleCheck, KeyRound, LogIn, MailCheck, TriangleAlert, UserPlus } from "lucide-react";
 import type { User } from "../lib/types";
-import { getData, homeFor, login, update, useCurrentUser } from "../lib/store";
+import { homeFor, login, useCurrentUser } from "../lib/store";
+import { api, ApiError } from "../lib/api";
 import { DEMO_ACCOUNTS } from "../lib/seed";
 import { cn, isStrongPassword, isValidEmail, passwordChecks } from "../lib/format";
 import { useDocumentTitle } from "../lib/hooks";
 import { Alert, Button, Card, Checkbox, Field, Input, Spinner, useToast } from "../ui/kit";
 
 /* ============================== Helpers ============================= */
-
-/** Wait a little so loading states are visible, like a real network request. */
-export const wait = (ms = 600) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 /** Only follow `?next=` when it is a page inside this app (never another website). */
 function safeNext(next: string | null, user: User): string {
@@ -31,27 +27,8 @@ function safeNext(next: string | null, user: User): string {
   return next;
 }
 
-type LinkKind = "activate" | "reset";
-
-/** Builds the token placed in an emailed link: { kind, email, created time } in base64. */
-export function makeLinkToken(kind: LinkKind, email: string, createdAt = Date.now()): string {
-  return btoa(JSON.stringify({ k: kind, e: email.trim().toLowerCase(), t: createdAt }));
-}
-
-/** Reads a link token. Returns null when the token is damaged or for another kind of link. */
-function readLinkToken(token: string | null, kind: LinkKind): { email: string; ageMs: number } | null {
-  if (!token) return null;
-  try {
-    const value = JSON.parse(atob(token)) as { k?: string; e?: string; t?: number };
-    if (value.k !== kind || typeof value.e !== "string" || typeof value.t !== "number") return null;
-    return { email: value.e, ageMs: Date.now() - value.t };
-  } catch {
-    return null;
-  }
-}
-
-/** The page an activation email would link to. */
-export const activationLink = (email: string) => `/activate?token=${encodeURIComponent(makeLinkToken("activate", email))}`;
+/** The server's error message, or a general one for network problems. */
+const messageOf = (err: unknown) => (err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
 
 /** Narrow centered card used by every authentication page. */
 function AuthCard({ title, subtitle, icon, children, footer }: { title: string; subtitle?: ReactNode; icon?: ReactNode; children: ReactNode; footer?: ReactNode }) {
@@ -81,7 +58,7 @@ function PrototypeMail({ children }: { children: ReactNode }) {
 
 /* =============================== Log in ============================= */
 
-type LoginProblem = { kind: "error"; text: string } | { kind: "inactive"; email: string };
+type LoginProblem = { kind: "error"; text: string } | { kind: "inactive"; email: string; link?: string };
 
 /** W01-4, W01-5: email + password, clear errors, then back to `?next=` or the role's home. */
 export function LoginPage() {
@@ -97,7 +74,6 @@ export function LoginPage() {
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const [problem, setProblem] = useState<LoginProblem | null>(null);
   const [busy, setBusy] = useState(false);
-  const [mailLink, setMailLink] = useState<string | null>(null);
 
   // Already signed in (for example after pressing Back): go straight on.
   useEffect(() => {
@@ -113,12 +89,10 @@ export function LoginPage() {
     if (!password) found.password = "Enter your password.";
     setErrors(found);
     setProblem(null);
-    setMailLink(null);
     if (found.email || found.password) return;
 
     setBusy(true);
-    await wait();
-    const result = login(email, password);
+    const result = await login(email, password);
     if (result.ok) {
       toast({ title: `Welcome back, ${result.user.name.split(" ")[0]}` });
       navigate(safeNext(next, result.user), { replace: true });
@@ -127,9 +101,8 @@ export function LoginPage() {
     }
     setBusy(false);
     setPassword("");
-    // A correct password on an account that is not activated gets its own message with a resend button.
-    const account = getData().users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (account && !account.activated && account.password === password) setProblem({ kind: "inactive", email: account.email });
+    // Correct password but not activated: the server sends a new activation link.
+    if (result.code === "ACCOUNT_NOT_ACTIVATED") setProblem({ kind: "inactive", email: email.trim(), link: result.activationLink });
     else setProblem({ kind: "error", text: result.error });
   };
 
@@ -182,16 +155,11 @@ export function LoginPage() {
       )}
       {problem?.kind === "inactive" && (
         <Alert tone="warn" title="Your account is not active yet" className="mb-5">
-          Open the activation email we sent to <strong>{problem.email}</strong> and press the link inside.
-          <div className="mt-3">
-            <Button size="sm" variant="secondary" icon={<MailCheck className="size-4" />} onClick={() => setMailLink(activationLink(problem.email))}>
-              Send the email again
-            </Button>
-          </div>
-          {mailLink && (
+          We sent a new activation link to <strong>{problem.email}</strong>. Open it, then log in.
+          {problem.link && (
             <PrototypeMail>
-              The new activation email contains this link:{" "}
-              <Link to={mailLink} className="font-semibold text-brand-text underline">
+              The activation email contains this link:{" "}
+              <Link to={problem.link} className="font-semibold text-brand-text underline">
                 Activate my account
               </Link>
             </PrototypeMail>
@@ -330,8 +298,6 @@ function validateSignUp(v: SignUpValues, owner: boolean): Partial<Record<keyof S
   else if (v.name.trim().length < 2) e.name = "Use at least 2 characters.";
   if (!v.email.trim()) e.email = "Enter your email address.";
   else if (!isValidEmail(v.email)) e.email = "Enter a valid email address, like name@example.com.";
-  else if (getData().users.some((u) => u.email.toLowerCase() === v.email.trim().toLowerCase()))
-    e.email = "An account with this email already exists. Log in or reset your password instead.";
   if (owner) {
     if (v.businessName.trim().length < 2) e.businessName = "Enter your business name.";
     if (!v.phone.trim()) e.phone = "Enter a phone number.";
@@ -346,43 +312,18 @@ function validateSignUp(v: SignUpValues, owner: boolean): Partial<Record<keyof S
 }
 
 /** Shown after sign up: the account exists but must be activated from the email link. */
-function CheckYourEmail({ email }: { email: string }) {
-  const [link, setLink] = useState(() => activationLink(email));
-  const [resent, setResent] = useState(false);
+function CheckYourEmail({ email, link }: { email: string; link: string }) {
   return (
     <AuthCard title="Check your email" icon={<MailCheck />} subtitle={<>We sent an activation link to <strong className="text-fg">{email}</strong>. Open it to activate your account, then log in.</>}>
-      <p className="text-sm text-muted">Nothing there after a few minutes? Check your spam folder or send it again. Only the newest link works and it expires after 24 hours.</p>
-      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-        <Button
-          variant="secondary"
-          onClick={() => {
-            setLink(activationLink(email));
-            setResent(true);
-          }}
-        >
-          Send the email again
-        </Button>
-        <Button variant="ghost" to={`/login?email=${encodeURIComponent(email)}`}>
-          Go to log in
-        </Button>
-      </div>
-      {resent && (
-        <p role="status" className="mt-3 text-sm font-semibold text-ok">
-          A new email is on its way.
-        </p>
-      )}
+      <p className="text-sm text-muted">The link works for 24 hours. Lost it? Just log in and we will send a new one.</p>
+      <Button className="mt-4" variant="ghost" to={`/login?email=${encodeURIComponent(email)}`}>
+        Go to log in
+      </Button>
       <PrototypeMail>
         The activation email contains this link:{" "}
         <Link to={link} className="font-semibold text-brand-text underline">
           Activate my account
         </Link>
-        <span className="mt-1 block text-xs text-muted">
-          To test the error screen, open{" "}
-          <Link to={`/activate?token=${encodeURIComponent(makeLinkToken("activate", email, Date.now() - 2 * 86_400_000))}`} className="underline">
-            an expired link
-          </Link>
-          .
-        </span>
       </PrototypeMail>
     </AuthCard>
   );
@@ -397,12 +338,13 @@ function SignUpForm({ owner }: { owner: boolean }) {
   const [v, setV] = useState<SignUpValues>({ name: "", email: "", businessName: "", phone: "", password: "", confirm: "", terms: false });
   const [errors, setErrors] = useState<Partial<Record<keyof SignUpValues, string>>>({});
   const [busy, setBusy] = useState(false);
-  const [doneEmail, setDoneEmail] = useState<string | null>(null);
+  const [done, setDone] = useState<{ email: string; link: string } | null>(null);
+  const [serverError, setServerError] = useState("");
 
   // Signed-in users do not need a new account.
   useEffect(() => {
-    if (user && !doneEmail) navigate(homeFor(user.role), { replace: true });
-  }, [user, doneEmail, navigate]);
+    if (user && !done) navigate(homeFor(user.role), { replace: true });
+  }, [user, done, navigate]);
 
   const set = (key: keyof SignUpValues) => (value: string) => setV((s) => ({ ...s, [key]: value }));
 
@@ -417,27 +359,27 @@ function SignUpForm({ owner }: { owner: boolean }) {
       return;
     }
     setBusy(true);
-    await wait(700);
-    const email = v.email.trim();
-    update((d) => {
-      d.users.push({
-        id: `u-${Date.now()}`,
-        name: v.name.trim(),
-        email,
+    setServerError("");
+    try {
+      const { user: created, activationLink } = await api.post<{ user: User; activationLink: string }>("/auth/register", {
+        name: v.name,
+        email: v.email,
         password: v.password,
         role: owner ? "owner" : "shopper",
-        activated: false,
-        suspended: false,
-        createdAt: Date.now(),
-        favorites: [],
-        ...(owner ? { businessName: v.businessName.trim(), phone: v.phone.trim() } : {}),
+        ...(owner ? { businessName: v.businessName, phone: v.phone } : {}),
+        acceptTerms: v.terms,
       });
-    });
+      setDone({ email: created.email, link: activationLink });
+    } catch (err) {
+      // Show the server's field errors (e.g. "email already used") next to the inputs.
+      if (err instanceof ApiError && err.code === "EMAIL_TAKEN") setErrors({ email: "An account with this email already exists. Log in or reset your password instead." });
+      else if (err instanceof ApiError && err.code === "VALIDATION_ERROR") setErrors(err.fieldErrors());
+      else setServerError(messageOf(err));
+    }
     setBusy(false);
-    setDoneEmail(email);
   };
 
-  if (doneEmail) return <CheckYourEmail email={doneEmail} />;
+  if (done) return <CheckYourEmail email={done.email} link={done.link} />;
 
   const loginQuery = next ? `?next=${encodeURIComponent(next)}` : "";
   const field = (key: keyof SignUpValues) => ({ invalid: !!errors[key], "aria-describedby": errors[key] ? `su-${key}-error` : undefined, disabled: busy });
@@ -469,6 +411,11 @@ function SignUpForm({ owner }: { owner: boolean }) {
       {owner && (
         <Alert className="mb-5" title="Your store is not published automatically">
           After activating this account you submit your store (or claim an existing listing). Our team checks the ownership evidence before it goes live.
+        </Alert>
+      )}
+      {serverError && (
+        <Alert tone="bad" className="mb-5">
+          {serverError}
         </Alert>
       )}
       <form onSubmit={submit} noValidate className="space-y-4">
@@ -517,74 +464,55 @@ export const OwnerSignUpPage = () => <SignUpForm owner />;
 
 /* ========================= Forgot / reset password ======================== */
 
-const RESET_LIFETIME_MS = 30 * 60_000;
-
-/** Small fingerprint of the current password, so a reset link stops working once it was used. */
-function fingerprint(text: string): string {
-  let h = 5381;
-  for (let i = 0; i < text.length; i++) h = (h * 33) ^ text.charCodeAt(i);
-  return (h >>> 0).toString(36);
-}
-
-/** The page a password reset email links to (only accounts that exist get a working link). */
-function resetLink(email: string): string {
-  const account = getData().users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-  const token = btoa(JSON.stringify({ k: "reset", e: email.trim().toLowerCase(), t: Date.now(), v: account ? fingerprint(account.password) : "" }));
-  return `/forgot-password?token=${encodeURIComponent(token)}`;
-}
-
 /** W01-6: ask for the email; the page with `?token=` shows the new password form. */
 export function ForgotPasswordPage() {
   const [params] = useSearchParams();
-  return params.get("token") ? <ResetPasswordForm token={params.get("token")!} /> : <ForgotPasswordForm initialEmail={params.get("email") ?? ""} />;
+  const token = params.get("token");
+  return token ? <ResetPasswordForm token={token} /> : <ForgotPasswordForm initialEmail={params.get("email") ?? ""} />;
 }
 
 function ForgotPasswordForm({ initialEmail }: { initialEmail: string }) {
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const [link, setLink] = useState("");
+  const [sent, setSent] = useState<{ email: string; link: string | null } | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    if (!email.trim()) return setError("Enter your email address.");
     if (!isValidEmail(email)) return setError("Enter a valid email address, like name@example.com.");
     setError("");
     setBusy(true);
-    await wait();
+    try {
+      const { resetLink } = await api.post<{ resetLink: string | null }>("/auth/forgot-password", { email });
+      setSent({ email: email.trim(), link: resetLink });
+    } catch (err) {
+      setError(messageOf(err));
+    }
     setBusy(false);
-    setLink(resetLink(email));
-    setSentTo(email.trim());
   };
 
-  if (sentTo) {
+  if (sent) {
     // Same message whether or not the account exists, so the page does not reveal who has an account.
     return (
       <AuthCard
         title="Check your email"
         icon={<MailCheck />}
-        subtitle={
-          <>
-            If an account uses <strong className="text-fg">{sentTo}</strong>, we sent it a link to choose a new password. The link works for 30 minutes.
-          </>
-        }
+        subtitle={<>If an account uses <strong className="text-fg">{sent.email}</strong>, we sent it a link to choose a new password. The link works for 30 minutes.</>}
         footer={
           <Link to="/login" className="font-semibold text-brand-text hover:underline">
             Back to log in
           </Link>
         }
       >
-        <Button variant="secondary" fullWidth onClick={() => setLink(resetLink(sentTo))}>
-          Send the email again
-        </Button>
-        <PrototypeMail>
-          The reset email contains this link:{" "}
-          <Link to={link} className="font-semibold text-brand-text underline">
-            Choose a new password
-          </Link>
-        </PrototypeMail>
+        {sent.link && (
+          <PrototypeMail>
+            The reset email contains this link:{" "}
+            <Link to={sent.link} className="font-semibold text-brand-text underline">
+              Choose a new password
+            </Link>
+          </PrototypeMail>
+        )}
       </AuthCard>
     );
   }
@@ -602,22 +530,26 @@ function ForgotPasswordForm({ initialEmail }: { initialEmail: string }) {
     >
       <form onSubmit={submit} noValidate className="space-y-4">
         <Field label="Email" htmlFor="fp-email" error={error}>
-          <Input
-            id="fp-email"
-            type="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            invalid={!!error}
-            aria-describedby={error ? "fp-email-error" : undefined}
-            disabled={busy}
-          />
+          <Input id="fp-email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} invalid={!!error} disabled={busy} />
         </Field>
         <Button type="submit" variant="primary" size="lg" fullWidth loading={busy}>
           {busy ? "Sending…" : "Send reset link"}
         </Button>
       </form>
+    </AuthCard>
+  );
+}
+
+/** Shown when an activation or reset link is unknown, used or expired. */
+function InvalidLink({ again }: { again: string }) {
+  return (
+    <AuthCard title="This link is not valid" icon={<TriangleAlert />} subtitle="It may be incomplete, already used or expired.">
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button variant="primary" to={again}>
+          Get a new link
+        </Button>
+        <Button to="/login">Back to log in</Button>
+      </div>
     </AuthCard>
   );
 }
@@ -628,67 +560,31 @@ function ResetPasswordForm({ token }: { token: string }) {
   const [confirm, setConfirm] = useState("");
   const [errors, setErrors] = useState<{ password?: string; confirm?: string }>({});
   const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState(false);
 
-  // Decide once whether the link can be used.
-  const [check] = useState(() => {
-    let v = "";
-    try {
-      v = (JSON.parse(atob(token)) as { v?: string }).v ?? "";
-    } catch {
-      /* handled below */
-    }
-    const info = readLinkToken(token, "reset");
-    const account = info && getData().users.find((u) => u.email.toLowerCase() === info.email);
-    if (!info || !account) return { state: "invalid" as const };
-    if (fingerprint(account.password) !== v) return { state: "used" as const };
-    if (info.ageMs > RESET_LIFETIME_MS) return { state: "expired" as const };
-    return { state: "ok" as const, account };
-  });
-
-  if (check.state !== "ok") {
-    const text =
-      check.state === "expired"
-        ? "Reset links work for 30 minutes. Ask for a new one and use it soon after it arrives."
-        : check.state === "used"
-          ? "This link was already used and your password has been changed. Log in with the new password, or ask for a new link if that was not you."
-          : "This link is not valid. It may have been copied incompletely.";
-    return (
-      <AuthCard
-        title={check.state === "expired" ? "This link has expired" : check.state === "used" ? "This link was already used" : "This link is not valid"}
-        icon={check.state === "expired" ? <Clock /> : <TriangleAlert />}
-        subtitle={text}
-      >
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Button variant="primary" to="/forgot-password">
-            Get a new link
-          </Button>
-          <Button to="/login">Back to log in</Button>
-        </div>
-      </AuthCard>
-    );
-  }
+  if (invalid) return <InvalidLink again="/forgot-password" />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     const found: typeof errors = {};
     if (!isStrongPassword(password)) found.password = "Choose a stronger password: every rule below must be met.";
-    else if (password === check.account.password) found.password = "Choose a password you have not used for this account.";
-    if (!confirm) found.confirm = "Type the password again.";
-    else if (confirm !== password) found.confirm = "The two passwords do not match.";
+    if (confirm !== password) found.confirm = "The two passwords do not match.";
     setErrors(found);
     if (found.password || found.confirm) return;
     setBusy(true);
-    await wait();
-    update((d) => {
-      const u = d.users.find((x) => x.id === check.account.id);
-      if (u) u.password = password;
-    });
-    navigate(`/login?reason=reset&email=${encodeURIComponent(check.account.email)}`, { replace: true });
+    try {
+      await api.post("/auth/reset-password", { token, password });
+      navigate("/login?reason=reset", { replace: true });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "INVALID_TOKEN") setInvalid(true);
+      else setErrors({ password: messageOf(err) });
+      setBusy(false);
+    }
   };
 
   return (
-    <AuthCard title="Choose a new password" icon={<KeyRound />} subtitle={<>For {check.account.email}. Pick something you have not used on DealFinder before.</>}>
+    <AuthCard title="Choose a new password" icon={<KeyRound />} subtitle="Pick something you have not used on DealFinder before.">
       <form onSubmit={submit} noValidate className="space-y-4">
         <Field label="New password" htmlFor="rp-password" error={errors.password}>
           <PasswordInput id="rp-password" autoComplete="new-password" value={password} onChange={setPassword} invalid={!!errors.password} disabled={busy} />
@@ -707,119 +603,35 @@ function ResetPasswordForm({ token }: { token: string }) {
 
 /* ============================ Activation ============================ */
 
-const DAY_MS = 86_400_000;
-
-type ActivationState = "checking" | "activated" | "already" | "expired" | "invalid";
-
-/** W01-3: the page the activation email links to. */
+/** W01-3: the page the activation link opens. */
 export function ActivatePage() {
   const [params] = useSearchParams();
-  const token = params.get("token");
-  const [state, setState] = useState<ActivationState>("checking");
-  const [email, setEmail] = useState("");
-  const [newLink, setNewLink] = useState<string | null>(null);
-  useDocumentTitle("Activate your account");
+  const token = params.get("token") ?? "";
+  const [state, setState] = useState<"checking" | "done" | "invalid">("checking");
+  const sent = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
-    setState("checking");
-    setNewLink(null);
-    wait(700).then(() => {
-      if (cancelled) return;
-      const info = readLinkToken(token, "activate");
-      const account = info && getData().users.find((u) => u.email.toLowerCase() === info.email);
-      if (!info || !account) return setState("invalid");
-      setEmail(account.email);
-      if (account.activated) return setState("already");
-      if (info.ageMs > DAY_MS) return setState("expired");
-      update((d) => {
-        const u = d.users.find((x) => x.id === account.id);
-        if (u) u.activated = true;
-      });
-      setState("activated");
-    });
-    return () => {
-      cancelled = true;
-    };
+    if (sent.current) return; // a link works once: do not send it twice (React StrictMode runs effects twice)
+    sent.current = true;
+    api
+      .post("/auth/activate", { token })
+      .then(() => setState("done"))
+      .catch(() => setState("invalid"));
   }, [token]);
 
-  const box = (tone: "brand" | "ok" | "warn" | "bad", icon: ReactNode, title: string, body: ReactNode, actions: ReactNode) => (
-    <div className="mx-auto flex min-h-[70vh] w-full max-w-md items-center px-4 py-10">
-      <Card className="w-full p-8 text-center shadow-xl shadow-black/5">
-        <div
-          className={cn(
-            "mx-auto mb-5 flex size-16 items-center justify-center rounded-full [&>svg]:size-8",
-            tone === "ok" ? "bg-ok-soft text-ok" : tone === "warn" ? "bg-warn-soft text-warn" : tone === "bad" ? "bg-bad-soft text-bad" : "bg-brand-soft text-brand-text",
-          )}
-        >
-          {icon}
-        </div>
-        <h1 className="text-2xl font-bold">{title}</h1>
-        <div className="mt-2 text-sm leading-relaxed text-muted">{body}</div>
-        {actions && <div className="mt-6 flex flex-col justify-center gap-2 sm:flex-row">{actions}</div>}
-      </Card>
-    </div>
-  );
-
-  if (state === "checking") return box("brand", <Spinner className="text-brand-text" label="Checking your link" />, "Activating your account…", "This only takes a moment.", null);
-
-  if (state === "activated")
-    return box(
-      "ok",
-      <CircleCheck />,
-      "Your account is active",
-      <>Thanks for confirming {email}. You can log in now.</>,
-      <Button variant="primary" to={`/login?reason=activated&email=${encodeURIComponent(email)}`}>
-        Log in
-      </Button>,
+  if (state === "invalid") return <InvalidLink again="/login" />;
+  if (state === "checking") {
+    return (
+      <AuthCard title="Activating your account…" icon={<Spinner label="Checking your link" />}>
+        <p className="text-sm text-muted">This only takes a moment.</p>
+      </AuthCard>
     );
-
-  if (state === "already")
-    return box(
-      "brand",
-      <CircleCheck />,
-      "Already activated",
-      "This link was already used, so your account is active. Just log in.",
-      <Button variant="primary" to={`/login?email=${encodeURIComponent(email)}`}>
-        Log in
-      </Button>,
-    );
-
-  if (state === "expired")
-    return box(
-      "warn",
-      <Clock />,
-      "This link has expired",
-      <>
-        Activation links work for 24 hours. We can send a fresh one to {email}.
-        {newLink && (
-          <PrototypeMail>
-            The new email contains this link:{" "}
-            <Link to={newLink} className="font-semibold text-brand-text underline">
-              Activate my account
-            </Link>
-          </PrototypeMail>
-        )}
-      </>,
-      !newLink && (
-        <Button variant="primary" icon={<MailCheck className="size-4" />} onClick={() => setNewLink(activationLink(email))}>
-          Send me a new link
-        </Button>
-      ),
-    );
-
-  return box(
-    "bad",
-    <TriangleAlert />,
-    "This link is not valid",
-    "The link may have been copied incompletely. If you already created an account, log in and we will help you from there.",
-    <>
-      <Button variant="primary" to="/login">
+  }
+  return (
+    <AuthCard title="Your account is active" icon={<CircleCheck />} subtitle="Thanks for confirming your email. You can log in now.">
+      <Button variant="primary" to="/login?reason=activated">
         Log in
       </Button>
-      <Button to="/signup">Create an account</Button>
-    </>,
+    </AuthCard>
   );
 }
-
-

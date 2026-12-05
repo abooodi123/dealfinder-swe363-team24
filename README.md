@@ -45,7 +45,7 @@ DealFinder has 24 functional requirements (FR01–FR24) across three roles, defi
 |---|---|---|---|---|
 | Public browsing | FR02 discovery, FR03 price filter, FR04 rating sort, FR05 store details, FR08 official website | Home, Explore, Store details, 404 | Member 1 | Done |
 | Shared UI | Navbar, footer, UI kit, store cards, loading / empty / error states, dark and light theme, responsive layout | All pages | Member 1 | Done |
-| Accounts and shopper | FR01 accounts, FR06 favorites, FR07 reviews | Log in, Sign up, Profile, Favorites, Write a review | Member 2 | In progress |
+| Accounts and shopper | FR01 accounts, FR06 favorites, FR07 reviews, FR09 owner sign-up | Log in, Sign up, Activate, Reset password, Profile, Favorites, Write a review | Member 2 | Done |
 | Store owner portal | FR10–FR16 | Dashboard, Manage store, Add / Claim store, Applications, Coupons, Reviews, Analytics, Support | Member 3 | Done |
 | Administrator portal | FR17–FR24 (+ admin side of FR16) | Overview, Submissions, Catalog, Add / Edit store, Categories, Moderation, Featured, Analytics, Support | Member 4 | Done |
 | Quality | Requirements guide, Access denied, browser tests (`tests/`) | Guide, Access denied | Member 4 | Done |
@@ -200,7 +200,7 @@ See [tests/README.md](tests/README.md).
 
 ### Demo accounts
 
-Use the orange **Prototype tools** button (bottom-left of every page) to sign in with one click, or use these accounts once the login form is ready:
+Log in on the **Log in** page, or use the orange **Prototype tools** button (bottom-left of every page) to sign in with one click:
 
 | Role | Email | Password |
 |---|---|---|
@@ -394,9 +394,101 @@ collection (used by the owner and administrator analytics).
 
 These sections are added by each member as their routes are built (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
-- **Accounts, favorites and reviews (Member 2):** `/api/auth/...`, `/api/me/...`, `/api/stores/:id/reviews` – *to be documented by Member 2.*
 - **Store owner portal (Member 3):** `/api/portal/...` – *to be documented by Member 3.*
 - **Administrator portal (Member 4):** `/api/admin/...` – *to be documented by Member 4.*
+
+### Account endpoints (Member 2: FR01, FR09)
+
+Logging in sets an **httpOnly session cookie** (`df_session`, `SameSite=Lax`, `Secure` in production).
+Browsers send it automatically; with curl, keep it with `-c cookies.txt` and send it with `-b cookies.txt`.
+A session lasts `SESSION_HOURS` (7 days); passwords are hashed with scrypt, and only a SHA-256 hash of the
+session and link tokens is stored. Failed sign-up, login and reset attempts are limited to 10 per IP every 15 minutes.
+
+| Method and path | Who | Body | Success | Errors |
+|---|---|---|---|---|
+| `POST /api/auth/register` | anyone | `name, email, password, role?, businessName?, phone?, acceptTerms` | 201 `{ user, activationLink }` | 400, 409 `EMAIL_TAKEN` |
+| `POST /api/auth/login` | anyone | `email, password` | 200 `{ user }` + cookie | 400, 401 `INVALID_CREDENTIALS`, 403 `ACCOUNT_SUSPENDED` / `ACCOUNT_NOT_ACTIVATED` |
+| `POST /api/auth/logout` | anyone | – | 204 | – |
+| `POST /api/auth/activate` | anyone | `token` | 204 | 400 `INVALID_TOKEN` |
+| `POST /api/auth/forgot-password` | anyone | `email` | 200 `{ resetLink }` | 400 |
+| `POST /api/auth/reset-password` | anyone | `token, password` | 204 (all sessions end) | 400 `INVALID_TOKEN` |
+| `GET /api/me` | signed in | – | 200 `{ user }` | 401 |
+
+```bash
+curl -X POST http://localhost:4000/api/auth/register -H "Content-Type: application/json" \
+  -d '{"name":"Sara Ali","email":"sara@example.com","password":"Strong#Pass1","acceptTerms":true}'
+# 201 { "user": { "id": "usr_...", "email": "sara@example.com", "role": "shopper", "activated": false, ... },
+#       "activationLink": "/activate?token=..." }
+
+curl -c cookies.txt -X POST http://localhost:4000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"noura@example.com","password":"Shopper#2026"}'
+# 200 { "user": { "id": "u-noura", "name": "Noura Al-Dosari", "role": "shopper", "favorites": [...], ... } }
+
+curl -b cookies.txt http://localhost:4000/api/me
+# 200 { "user": { ... } }         without the cookie: 401 { "error": { "code": "UNAUTHENTICATED", ... } }
+
+curl -X POST http://localhost:4000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"noura@example.com","password":"wrong"}'
+# 401 { "error": { "code": "INVALID_CREDENTIALS", "message": "The email or password is not correct." } }
+```
+
+There is no email service yet. The sign-up answer contains the **activation link** (valid 24 hours), and logging
+in to an account that is not active returns a new one in `error.details.activationLink`. Password-reset links
+(valid 30 minutes) are only returned when `EMAIL_LINKS_IN_RESPONSE=true`; on the live site the answer is
+`{ "resetLink": null }` for every email, so it does not reveal who has an account. Each link works once.
+
+### Profile and favorites endpoints (Member 2: FR01, FR06)
+
+| Method and path | Who | Body | Success | Errors |
+|---|---|---|---|---|
+| `PATCH /api/me` | signed in | `name?` (owners also `businessName?, phone?`) | 200 `{ user }` | 400, 401 |
+| `PUT /api/me/email` | signed in | `email, password` | 200 `{ user }` | 400 `WRONG_PASSWORD`, 409 `EMAIL_TAKEN` |
+| `PUT /api/me/password` | signed in | `currentPassword, newPassword` | 204 (other browsers logged out) | 400 `WRONG_PASSWORD` |
+| `DELETE /api/me` | signed in | `password` | 204 (reviews stay as "Former member") | 400 `WRONG_PASSWORD`, 403 admin, 409 `OWNER_HAS_STORES` |
+| `GET /api/me/favorites` | shopper | – | 200 `{ items, unavailable }` | 401, 403 |
+| `PUT /api/me/favorites/:storeId` | shopper | – | 200 `{ favorites }` (saved once) | 404 `STORE_NOT_FOUND` |
+| `DELETE /api/me/favorites/:storeId` | shopper | – | 200 `{ favorites }` | 400 |
+
+```bash
+curl -b cookies.txt -X PUT http://localhost:4000/api/me/favorites/urban-nest
+# 200 { "favorites": ["velvet-vine", "pureglow", "urban-nest"] }
+
+curl -b cookies.txt http://localhost:4000/api/me/favorites
+# 200 { "items": [ { "id": "urban-nest", "name": "Urban Nest", "rating": { "average": 4.6, "count": ... }, ... } ],
+#       "unavailable": [] }
+
+curl -b cookies.txt -X PUT http://localhost:4000/api/me/favorites/pixelvault        # closed store
+# 404 { "error": { "code": "STORE_NOT_FOUND", "message": "This store is not available." } }
+```
+
+`items` are saved public stores, newest first, in the same shape as `GET /api/stores`; `unavailable` lists saved
+stores that were hidden, closed or removed (`{ id, name }`) so the shopper can remove them.
+
+### Review endpoints (Member 2: FR07, reports for FR22)
+
+| Method and path | Who | Body | Success | Errors |
+|---|---|---|---|---|
+| `POST /api/stores/:id/reviews` | shopper | `rating` (1–5), `comment` (10–1000 characters, no links, emails or phone numbers) | 201 `{ review, rating }` | 400, 404 `STORE_NOT_FOUND`, 409 `REVIEW_EXISTS` |
+| `GET /api/stores/:id/reviews/mine` | shopper | – | 200 `{ review }` (`null` if none) | 401, 403 |
+| `PATCH /api/reviews/:id` | the author | `rating?, comment?` | 200 `{ review, rating }` | 400, 404 `REVIEW_NOT_FOUND` |
+| `DELETE /api/reviews/:id` | the author | – | 204 | 404 `REVIEW_NOT_FOUND` |
+| `POST /api/reviews/:id/reports` | signed in | `reason, note?` (`note` required for `Other`) | 201 `{ reported: true }` | 400, 403 own review, 404, 409 `ALREADY_REPORTED` |
+
+```bash
+curl -b cookies.txt -X POST http://localhost:4000/api/stores/urban-nest/reviews -H "Content-Type: application/json" \
+  -d '{"rating":5,"comment":"Fast delivery and the lamp looks great."}'
+# 201 { "review": { "id": "rev_...", "rating": 5, "status": "visible", ... }, "rating": { "average": 4.6, "count": ... } }
+
+curl -b cookies.txt -X POST http://localhost:4000/api/stores/urban-nest/reviews -H "Content-Type: application/json" \
+  -d '{"rating":4,"comment":"Call me on +966 50 123 4567"}'
+# 400 { "error": { "code": "VALIDATION_ERROR", "message": "Some fields are not valid.",
+#       "details": [{ "field": "comment", "message": "Remove links, email addresses and phone numbers.", "in": "body" }] } }
+```
+
+`rating` in the answers is the store's new `{ average, count }`: the store's rating is recalculated after every
+review is created, edited or deleted. One review per shopper per store is also enforced by a unique index.
+`reason` is one of `Spam or fake`, `Offensive or abusive`, `Not about this store`, `Contains personal information`, `Other`.
+Someone else's review gives 404 (not 403), so the API does not reveal that it exists.
 
 ---
 
@@ -417,6 +509,11 @@ The public catalog tests (34) cover search, filters, sorting (unrated last), pag
 details, hidden reviews and expired coupons, featured limits, referral and coupon counters, owner
 notifications, rating recalculation, one review per shopper, validation errors, unknown routes, broken
 JSON, large bodies, security headers and CORS.
+
+The account tests (Member 2, 43) cover sign-up and owner sign-up, login errors, the session cookie and its
+expiry, suspension, logout, activation and reset links (used, expired, wrong kind), profile changes, password
+change logging out other browsers, account deletion, favorites (no duplicates, closed stores, unavailable
+stores), and reviews (one per store, validation, author-only edits, rating recalculation, reports).
 
 You can also try every endpoint by hand with the `curl` examples above or with Postman.
 

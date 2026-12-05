@@ -123,9 +123,9 @@ export function GuidePage() {
   );
 
   /** Signs in with the right demo account when needed, then opens the screen. */
-  const open = (r: Requirement) => {
+  const open = async (r: Requirement) => {
     if (r.audience !== "public" && user?.role !== r.audience) {
-      const result = loginAsDemo(r.audience);
+      const result = await loginAsDemo(r.audience);
       if (result.ok) toast({ title: `Signed in as ${result.user.name}`, description: AUDIENCE_LABEL[r.audience] });
     }
     navigate(r.to);

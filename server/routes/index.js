@@ -13,6 +13,8 @@ import { connectDB } from "../config/db.js";
 import { loadUser } from "../middleware/auth.js";
 import catalogRoutes from "./catalog.routes.js";
 import authRoutes from "./auth.routes.js";
+import meRoutes from "./me.routes.js";
+import reviewRoutes from "./reviews.routes.js";
 
 const router = Router();
 
@@ -38,5 +40,7 @@ router.use(loadUser);
 
 router.use(catalogRoutes);
 router.use(authRoutes);
+router.use(meRoutes);
+router.use(reviewRoutes);
 
 export default router;
