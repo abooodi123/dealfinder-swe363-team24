@@ -15,7 +15,9 @@
     "seed": "tsx server/seed/index.js",
     "test:api": "node --import tsx --test --test-concurrency=1 \"server/tests/**/*.test.js\"",
     "db:up": "docker compose up -d",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "test:admin": "node --import tsx --test server/tests/admin.test.js",
+    "check:live:admin": "node scripts/check-live-admin.mjs"
   },
   "dependencies": {
     "cors": "^2.8.6",
