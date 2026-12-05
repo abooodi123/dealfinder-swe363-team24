@@ -5,13 +5,12 @@
  *   npm run db:up      (local MongoDB must be running)
  *   npm run test:api
  *
- * Signing in belongs to Member 2. Until the real session middleware is merged, these tests
- * wrap the app and set `req.user` from an "x-test-user" header (only inside the tests).
+ * Every user signs in through the real login route (POST /api/auth/login) and keeps the
+ * session cookie in a Supertest agent, so the tests also cover the session check.
  */
 import "./setup.js";
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import express from "express";
 import request from "supertest";
 import app from "../app.js";
 import { connectDB, disconnectDB } from "../config/db.js";
@@ -20,29 +19,21 @@ import { Application, Coupon, FeaturedSlot, Notification, Review, Store, Support
 import { dnsToken, setTxtResolver } from "../services/evidence.service.js";
 import { addDays, today } from "../utils/dates.js";
 
-const USERS = {
-  faisal: { id: "u-faisal", name: "Faisal Al-Mutairi", email: "faisal@example.com", role: "owner" },
-  layla: { id: "u-layla", name: "Layla Hassan", email: "layla@example.com", role: "owner" },
-  noura: { id: "u-noura", name: "Noura Al-Dosari", email: "noura@example.com", role: "shopper" },
-  mahdi: { id: "u-mahdi", name: "Mahdi Al-Hashem", email: "admin@dealfinder.app", role: "admin" },
+/** Demo accounts from src/lib/seed.ts. */
+const ACCOUNTS = {
+  faisal: { email: "faisal@example.com", password: "Owner#2026" }, // store owner (Urban Nest)
+  layla: { email: "layla@example.com", password: "Owner#2026" }, // another store owner
+  noura: { email: "noura@example.com", password: "Shopper#2026" }, // shopper
+  mahdi: { email: "admin@dealfinder.app", password: "Admin#2026" }, // administrator
 };
 
-const testApp = express();
-testApp.use((req, _res, next) => {
-  const who = req.get("x-test-user");
-  if (who) req.user = USERS[who];
-  next();
-});
-testApp.use(app);
+/** Signed-in agents, created again before each test (seeding removes the sessions). */
+const agents = {};
+let faisal;
+let layla;
 
-/** Requests as one of the demo users (or as a guest with as(null)). */
-const as = (who) => {
-  const agent = request(testApp);
-  const wrap = (method) => (url) => (who ? agent[method](url).set("x-test-user", who) : agent[method](url));
-  return { get: wrap("get"), post: wrap("post"), patch: wrap("patch"), put: wrap("put"), delete: wrap("delete") };
-};
-const faisal = as("faisal");
-const layla = as("layla");
+/** Requests as one of the demo users, or as a guest with as(null). */
+const as = (who) => (who ? agents[who] : request(app));
 
 before(async () => {
   await connectDB();
@@ -51,6 +42,13 @@ before(async () => {
 beforeEach(async () => {
   await seedDatabase({ log: () => {} });
   setTxtResolver(null);
+  for (const [who, credentials] of Object.entries(ACCOUNTS)) {
+    const agent = request.agent(app);
+    const res = await agent.post("/api/auth/login").send(credentials);
+    assert.equal(res.status, 200, `login as ${who}: ${JSON.stringify(res.body)}`);
+    agents[who] = agent;
+  }
+  ({ faisal, layla } = agents);
 });
 
 after(async () => {
@@ -427,7 +425,8 @@ describe("coupons (FR14)", () => {
 });
 
 describe("reviews: replies and reports", () => {
-  const firstReviewId = async () => (await Review.findOne({ storeId: "urban-nest", status: "visible" }).lean())._id;
+  // A visible review Faisal has not reported yet (the demo data already has one he reported).
+  const firstReviewId = async () => (await Review.findOne({ storeId: "urban-nest", status: "visible", "flags.by": { $ne: "u-faisal" } }).lean())._id;
 
   test("lists visible reviews of the owner's stores without moderation data", async () => {
     const res = await faisal.get("/api/portal/reviews").expect(200);
