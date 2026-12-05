@@ -792,6 +792,11 @@ memory or disk). Items marked ★ on both desktop and a phone (375 px). Together
 | Persistence | After a redeploy: the submitted store, the uploaded certificate (still downloadable), coupons, replies and tickets are all still there. |
 | Access | Another owner's store, application or ticket shows *not found*; a shopper opening `/portal` sees *Access denied*. |
 
+**Usage video (Phase 6).** A short usage video (about 3 minutes) recorded on the live site walks through the
+main flows: public browsing and search, shopper login and reviews, the store owner portal (dashboard, add a store,
+applications, coupons, replies, listing status, analytics, support) and the administrator portal. It is submitted
+on Blackboard together with the live URL.
+
 **Known issues and planned fixes (before the presentation):**
 
 | Issue | Fix |
@@ -904,7 +909,7 @@ Guests who open a protected page are sent to Log in and brought back afterwards;
 |---|---|---|---|
 | Member 1 | Abdullah Ewidah | Public UI and Design Lead: Figma reference, shared layout and UI kit, Home, Explore, Store details, 404. Milestone 5: server foundation (Express, MongoDB, schemas, seed, API client, error handling) and public catalog API | `src/pages/public.tsx`, `src/ui/*`, `src/lib/api.ts`, `src/lib/publicApi.ts`, `server/` foundation, `server/*/catalog*`, `server/services/activity.service.js` |
 | Member 2 | Naser Almasoud | Authentication and Shopper Features | `src/pages/auth.tsx`, `src/pages/shopper.tsx` |
-| Member 3 | Turki Andous | Store Owner Portal: owner dashboard, listing status, store profile, store submission and ownership verification, listing claims, applications and resubmission, coupons, review replies, owner analytics, platform support | `src/pages/owner.tsx`, `ownerParts.tsx`, `ownerTools.tsx`, owner routes in `src/App.tsx` |
+| Member 3 | Turki Andous | Store Owner Portal: owner dashboard, listing status, store profile, store submission and ownership verification, listing claims, applications and resubmission, coupons, review replies, owner analytics, platform support. Milestone 5: store owner portal API (FR10–FR16) with ownership checks and protected evidence files. Milestone 6: owner workflows on the live site and the usage video | `src/pages/owner.tsx`, `ownerParts.tsx`, `ownerTools.tsx`, owner routes in `src/App.tsx`, `src/lib/ownerApi.ts`, `server/routes/owner.routes.js`, `server/controllers/owner.controller.js`, `server/services/owner*.service.js`, `server/services/evidence.service.js`, `server/validators/owner.validators.js`, `server/tests/owner.test.js` |
 | Member 4 | Mahdi Al Hashem | Administrator Portal and Quality: admin overview, submissions, catalog, categories, moderation, featured content, analytics, admin support, requirements guide, browser tests, documentation | `src/pages/admin.tsx`, `admin2.tsx`, `system.tsx`, admin routes in `src/App.tsx`, `tests/`, `README.md`, `AI_USAGE.md` |
 
 Team 24: Mahdi Al Hashem, Naser Almasoud, Abdullah Ewidah, Turki Andous.
