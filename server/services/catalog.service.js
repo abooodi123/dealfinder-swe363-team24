@@ -107,7 +107,7 @@ function editDistance(a, b) {
 /** Categories shoppers can see, each with its number of public stores. */
 export async function listCategories() {
   const [categories, counts] = await Promise.all([
-    Category.find({ hidden: false }).sort({ createdAt: 1, name: 1 }).lean(),
+    Category.find({ hidden: false }).sort({ order: 1, createdAt: 1, name: 1 }).lean(),
     Store.aggregate([{ $match: PUBLIC_STORE_FILTER }, { $group: { _id: "$categoryId", count: { $sum: 1 } } }]),
   ]);
   const countById = new Map(counts.map((c) => [c._id, c.count]));
