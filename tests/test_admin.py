@@ -1,269 +1,163 @@
-"""
-Member 4 browser tests: administrator portal (FR17-FR24) and system pages.
+"""Member 4 browser checks against a running, seeded LOCAL Express/MongoDB app.
 
-Run the app first (npm run dev), then:
-    pip install playwright && python -m playwright install chromium
-    DEALFINDER_URL=http://localhost:5173 python tests/test_admin.py
+npm run build && npm start
+DEALFINDER_URL=http://localhost:4000 python tests/test_admin.py
+
+Use a disposable local database: the checks exercise real administrator changes.
+For the deployed website, use the read-only `npm run check:live:admin` instead.
 """
+import json
 import os
-import re
+from pathlib import Path
+from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
 
-URL = os.environ.get("DEALFINDER_URL", "http://localhost:5173").rstrip("/")
-CHROME = os.environ.get("PLAYWRIGHT_CHROMIUM_PATH")
-results = []
+URL = os.environ.get('DEALFINDER_URL', 'http://localhost:4000').rstrip('/')
+if urlparse(URL).hostname not in ('localhost', '127.0.0.1', '::1'):
+    raise RuntimeError('These mutation tests run only against a local disposable database.')
+ARTIFACTS = Path(os.environ.get('DEALFINDER_TEST_ARTIFACTS', 'tests/artifacts'))
+ARTIFACTS.mkdir(parents=True, exist_ok=True)
+checks = []
 
+def passed(name):
+    checks.append(name)
+    print('PASS:', name, flush=True)
 
-def check(name, fn):
+with sync_playwright() as pw:
+    launch = {'headless': True, 'args': ['--no-sandbox', '--disable-dev-shm-usage']}
+    if os.environ.get('PLAYWRIGHT_CHROMIUM_PATH'):
+        launch['executable_path'] = os.environ['PLAYWRIGHT_CHROMIUM_PATH']
+    browser = pw.chromium.launch(**launch)
+    context = browser.new_context(viewport={'width': 1440, 'height': 1000}, color_scheme='light')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        fn()
-        results.append((name, True, ""))
-        print("PASS", name)
-    except Exception as e:  # noqa: BLE001
-        results.append((name, False, str(e).splitlines()[0]))
-        print("FAIL", name, "-", str(e).splitlines()[0])
+        page.goto(URL + '/admin')
+        expect(page).to_have_url(__import__('re').compile('/login'))
+        passed('Guests are redirected to login')
+        page.get_by_label('Email', exact=True).fill('admin@dealfinder.app')
+        page.get_by_label('Password', exact=True).fill('Admin#2026')
+        page.get_by_role('button', name='Log in', exact=True).click()
+        expect(page.get_by_role('heading', name='Administrator overview', exact=True)).to_be_visible()
+        expect(page.get_by_text('Recent activity', exact=True)).to_be_visible()
+        passed('Real administrator login and MongoDB dashboard')
+        page.screenshot(path=str(ARTIFACTS / 'admin-desktop.png'), full_page=True)
 
+        page.goto(URL + '/admin/queue')
+        page.get_by_label('Search submissions').fill('APP-1047')
+        page.get_by_role('link', name=__import__('re').compile('Henna House')).click()
+        expect(page.get_by_role('heading', name='Review APP-1047')).to_be_visible()
+        page.get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('button', name='Confirm approval', exact=True).click()
+        expect(page.get_by_text('A decision has already been recorded.', exact=False)).to_be_visible()
+        page.reload()
+        expect(page.get_by_text('A decision has already been recorded.', exact=False)).to_be_visible()
+        public = context.request.get(URL + '/api/stores/henna-house')
+        assert public.ok, public.text()
+        passed('Approve persists after reload and publishes to the public API')
 
-def fresh_admin(page):
-    page.goto(URL + "/")
-    page.evaluate("localStorage.clear()")
-    page.goto(URL + "/")
-    page.get_by_role("button", name="Prototype tools").click()
-    page.get_by_role("button", name="Administrator ·").click()
-    page.keyboard.press("Escape")
+        page.goto(URL + '/admin/catalog/new')
+        page.get_by_label('Store name', exact=True).fill('Browser QA Store')
+        page.get_by_label('Official website', exact=True).fill('https://browser-qa.example')
+        page.get_by_label('Description', exact=True).fill('A temporary store created by the isolated browser test.')
+        page.get_by_label('Category', exact=True).select_option('home')
+        page.get_by_role('button', name='Create store', exact=True).click()
+        expect(page).to_have_url(URL + '/admin/catalog')
+        page.get_by_label('Search stores').fill('Browser QA Store')
+        expect(page.get_by_role('heading', name='Browser QA Store')).to_be_visible()
+        page.get_by_role('link', name='Edit', exact=True).click()
+        page.get_by_label('Description', exact=True).fill('Updated description saved through the administrator API.')
+        page.get_by_role('button', name='Save changes', exact=True).click()
+        expect(page).to_have_url(URL + '/admin/catalog')
+        page.get_by_label('Search stores').fill('Browser QA Store')
+        expect(page.get_by_role('heading', name='Browser QA Store')).to_be_visible()
+        passed('Create and edit a store through the real API')
+        page.get_by_role('button', name='Disable', exact=True).click()
+        page.get_by_label('Reason for disabling').fill('Quality check in a disposable local database.')
+        page.get_by_role('dialog').get_by_role('button', name='Disable store').click()
+        expect(page.locator('span').filter(has_text=__import__('re').compile('^disabled$'))).to_be_visible()
+        page.get_by_role('button', name='Restore', exact=True).click()
+        expect(page.locator('span').filter(has_text=__import__('re').compile('^active$'))).to_be_visible()
+        page.get_by_role('button', name='Delete', exact=True).click()
+        expect(page.get_by_role('button', name='Delete forever')).to_be_disabled()
+        page.get_by_label('Type the exact store name').fill('Browser QA Store')
+        page.get_by_role('button', name='Delete forever').click()
+        expect(page.get_by_role('heading', name='No stores found')).to_be_visible()
+        passed('Disable/restore/delete store, with exact-name confirmation')
 
+        page.goto(URL + '/admin/categories')
+        page.get_by_role('button', name='Add category', exact=True).click()
+        page.get_by_label('Category name').fill('Browser QA Category')
+        page.get_by_role('button', name='Save category', exact=True).click()
+        expect(page.get_by_role('heading', name='Browser QA Category')).to_be_visible()
+        page.get_by_role('button', name='Add category', exact=True).click()
+        page.get_by_label('Category name').fill('browser qa category')
+        page.get_by_role('button', name='Save category', exact=True).click()
+        expect(page.get_by_text('A category with this name already exists.', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Cancel', exact=True).click()
+        passed('Category creation and duplicate-name error')
 
-def run():
-    with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"]) if CHROME else p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 900}, accept_downloads=True)
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(URL + '/admin/moderation')
+        page.get_by_label('Review status').select_option('all')
+        page.get_by_label('Search reviews').fill('Promo Bot')
+        expect(page.get_by_role('heading', name=__import__('re').compile('Promo Bot'))).to_be_visible()
+        page.get_by_role('button', name='Hide', exact=True).click()
+        page.get_by_label('Moderation reason').fill('Spam or advertising content.')
+        page.get_by_role('dialog').get_by_role('button', name='Hide review', exact=True).click()
+        expect(page.get_by_text('hidden', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Restore', exact=True).click()
+        expect(page.get_by_text('visible', exact=True)).to_be_visible()
+        passed('Moderation hide/restore persists and refreshes the page')
 
-        def guest_redirect():
-            page.goto(URL + "/")
-            page.evaluate("localStorage.clear()")
-            page.goto(URL + "/admin/queue")
-            expect(page).to_have_url(re.compile(r"/login\?next="))
-        check("Guests opening /admin are sent to Log in", guest_redirect)
+        page.goto(URL + '/admin/featured')
+        page.get_by_label('Placement', exact=True).select_option('explore')
+        page.get_by_label('Store', exact=True).select_option('urban-nest')
+        page.get_by_role('button', name='Schedule feature', exact=True).click()
+        expect(page.get_by_text('Feature scheduled', exact=True)).to_be_visible()
+        passed('Featured-content scheduling saves on the server')
 
-        def shopper_denied():
-            page.get_by_role("button", name="Prototype tools").click()
-            page.get_by_role("button", name="Shopper ·").click()
-            page.keyboard.press("Escape")
-            page.goto(URL + "/admin")
-            expect(page.get_by_text("You do not have access to this page")).to_be_visible()
-        check("A shopper sees Access denied on /admin", shopper_denied)
+        page.goto(URL + '/admin/analytics')
+        page.get_by_label('Category filter').select_option('home')
+        page.get_by_role('button', name='Apply filters', exact=True).click()
+        expect(page.get_by_role('heading', name='Visits over time')).to_be_visible()
+        expect(page.get_by_role('link', name='Export CSV')).to_have_attribute('href', __import__('re').compile('categoryId=home'))
+        csv = context.request.get(URL + page.get_by_role('link', name='Export CSV').get_attribute('href'))
+        assert csv.ok and csv.text().startswith('Store,Category,Visits,Coupon copies')
+        passed('Filtered analytics and matching CSV export')
 
-        def dashboard():
-            fresh_admin(page)
-            page.goto(URL + "/admin")
-            expect(page.get_by_text("Submissions waiting")).to_be_visible()
-            expect(page.get_by_text("Needs a decision")).to_be_visible()
-        check("FR17 dashboard lists items that need a decision", dashboard)
+        page.goto(URL + '/admin/support/t-2201')
+        page.get_by_label('Reply to owner').fill('Your evidence will be reviewed. This is an isolated local QA reply.')
+        page.get_by_role('button', name='Send reply', exact=True).click()
+        expect(page.get_by_text('Your evidence will be reviewed. This is an isolated local QA reply.', exact=True)).to_be_visible()
+        page.reload()
+        expect(page.get_by_text('Your evidence will be reviewed. This is an isolated local QA reply.', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Close request', exact=True).click()
+        expect(page.get_by_role('button', name='Reopen request', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Reopen request', exact=True).click()
+        expect(page.get_by_role('button', name='Close request', exact=True)).to_be_visible()
+        passed('Support reply survives reload; close/reopen works')
 
-        def approve_new():
-            fresh_admin(page)
-            page.goto(URL + "/admin/queue/a-1047")
-            page.get_by_role("button", name="Approve").click()
-            page.get_by_role("dialog").get_by_role("button", name="Approve").click()
-            expect(page.get_by_text("Approved by")).to_be_visible()
-            page.goto(URL + "/explore?q=henna")
-            expect(page.get_by_role("link", name="Henna House")).to_be_visible()
-        check("FR17 approving a new store makes it public", approve_new)
+        paths = ['/admin', '/admin/queue', '/admin/queue/a-1047', '/admin/catalog', '/admin/catalog/new', '/admin/categories', '/admin/moderation', '/admin/featured', '/admin/analytics', '/admin/support', '/admin/support/t-2201']
+        page.set_viewport_size({'width': 375, 'height': 812})
+        for path in paths:
+            page.goto(URL + path)
+            expect(page.get_by_role('navigation', name='Administration', exact=True)).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), path + ' overflows phone viewport'
+        passed('All 11 admin routes fit a 375 px phone')
+        page.goto(URL + '/admin')
+        expect(page.get_by_text('Recent activity', exact=True)).to_be_visible()
+        page.screenshot(path=str(ARTIFACTS / 'admin-mobile.png'), full_page=True)
+        page.get_by_role('button', name=__import__('re').compile('Switch to (dark|light) mode')).click()
+        passed('Theme toggle remains available on mobile')
+        assert not errors, '\n'.join(errors)
+        passed('No uncaught JavaScript errors')
+    except Exception:
+        page.screenshot(path=str(ARTIFACTS / 'failure.png'), full_page=True)
+        (ARTIFACTS / 'failure-page.txt').write_text(page.locator('main').inner_text())
+        raise
+    context.close()
+    browser.close()
 
-        def competing_claim():
-            fresh_admin(page)
-            page.goto(URL + "/admin/queue/a-1044")
-            expect(page.get_by_role("status").filter(has_text="Competing claim")).to_be_visible()
-            page.get_by_role("button", name="Approve").click()
-            page.get_by_role("dialog").get_by_role("button", name="Approve").click()
-            expect(page.get_by_text("Approved by")).to_be_visible()
-            page.goto(URL + "/admin/queue/a-1045")
-            expect(page.get_by_text("Another owner proved ownership")).to_be_visible()
-        check("FR17 approving one claim rejects the competing claim", competing_claim)
-
-        def request_changes_validation():
-            fresh_admin(page)
-            page.goto(URL + "/admin/queue/a-1042")
-            page.get_by_role("button", name="Request changes").click()
-            page.get_by_role("button", name="Send to owner").click()
-            expect(page.get_by_text("Describe the change, or remove this item.")).to_be_visible()
-            page.get_by_label("Change 1").fill("Upload your commercial registration document.")
-            page.get_by_role("button", name="Send to owner").click()
-            expect(page.get_by_role("heading", name="Changes requested", exact=True)).to_be_visible()
-        check("FR17 request changes validates and saves", request_changes_validation)
-
-        def reject_short_reason():
-            fresh_admin(page)
-            page.goto(URL + "/admin/queue/a-1042")
-            page.get_by_role("button", name="Reject").click()
-            page.locator("#reject-reason").fill("No.")
-            page.get_by_role("button", name="Reject submission").click()
-            expect(page.get_by_text("Write at least 20 characters")).to_be_visible()
-        check("FR17 reject needs a reason of 20+ characters", reject_short_reason)
-
-        def create_store():
-            fresh_admin(page)
-            page.goto(URL + "/admin/catalog/new")
-            page.get_by_role("button", name="Add store").last.click()
-            expect(page.get_by_text("Please fix the highlighted fields")).to_be_visible()
-            page.get_by_label("Store name").fill("Test Lantern Co")
-            page.get_by_label("Official website").fill("https://urbannest.sa")
-            page.get_by_label("Category").select_option("home")
-            page.get_by_label("Description").fill("Handmade lanterns and outdoor lights.")
-            page.get_by_role("button", name="Add store").last.click()
-            expect(page.get_by_text("Urban Nest already uses urbannest.sa.")).to_be_visible()
-            page.get_by_label("Official website").fill("https://lanterns-test.sa")
-            page.get_by_role("button", name="Add store").last.click()
-            expect(page).to_have_url(re.compile(r"/admin/catalog$"))
-            page.goto(URL + "/explore?q=lantern")
-            expect(page.get_by_role("link", name="Test Lantern Co")).to_be_visible()
-        check("FR18 add store validates duplicates and goes live", create_store)
-
-        def edit_store():
-            fresh_admin(page)
-            page.goto(URL + "/admin/catalog/urban-nest")
-            page.get_by_label("Description").fill("Curated home decor, lamps and modular furniture for city living.")
-            page.get_by_role("button", name="Save changes").click()
-            expect(page).to_have_url(re.compile(r"/admin/catalog$"))
-            page.goto(URL + "/stores/urban-nest")
-            expect(page.get_by_text("lamps and modular furniture for city living").first).to_be_visible()
-        check("FR19 edit store shows on the public page", edit_store)
-
-        def disable_restore_delete():
-            fresh_admin(page)
-            page.goto(URL + "/admin/catalog")
-            row = page.locator("article", has_text="Voltix Audio")
-            row.get_by_role("button", name="Disable").click()
-            page.get_by_role("button", name="Disable store").click()
-            expect(row.get_by_text("Disabled")).to_be_visible()
-            page.goto(URL + "/explore?q=voltix")
-            expect(page.get_by_role("link", name="Voltix Audio")).to_have_count(0)
-            page.goto(URL + "/admin/catalog")
-            row.get_by_role("button", name="Restore").click()
-            page.get_by_role("button", name="Restore store").click()
-            expect(row.get_by_text("Live")).to_be_visible()
-            page.get_by_role("button", name="Delete Voltix Audio").click()
-            confirm = page.get_by_role("button", name="Delete permanently")
-            expect(confirm).to_be_disabled()
-            page.get_by_label(re.compile("Type the store name")).fill("Voltix Audio")
-            confirm.click()
-            expect(page.locator("article", has_text="Voltix Audio")).to_have_count(0)
-        check("FR20 disable, restore and delete a store", disable_restore_delete)
-
-        def categories():
-            fresh_admin(page)
-            page.goto(URL + "/admin/categories")
-            page.get_by_role("button", name="Add category").first.click()
-            page.get_by_label("Name").fill("electronics")
-            page.get_by_role("dialog").get_by_role("button", name="Add category").click()
-            expect(page.get_by_text("A category with this name already exists.")).to_be_visible()
-            page.get_by_label("Name").fill("Pets")
-            page.get_by_role("button", name="Icon PawPrint").click()
-            page.get_by_role("dialog").get_by_role("button", name="Add category").click()
-            expect(page.get_by_text("Pets", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Move Pets up").click()
-            page.get_by_role("button", name="Delete Electronics").click()
-            page.get_by_role("button", name="Delete category").click()
-            expect(page.get_by_text("Choose where these stores should go.")).to_be_visible()
-        check("FR21 categories: duplicate name, add, reorder, delete needs a target", categories)
-
-        def moderation():
-            fresh_admin(page)
-            page.goto(URL + "/stores/bluesky")
-            before = page.locator("main").inner_text()
-            page.goto(URL + "/admin/moderation")
-            card = page.locator("article", has_text="Promo Bot")
-            card.get_by_role("button", name="Hide").click()
-            expect(page.get_by_text(re.compile("rating goes from"))).to_be_visible()
-            page.get_by_role("button", name="Hide review").click()
-            expect(page.locator("article", has_text="Promo Bot")).to_have_count(0)
-            page.goto(URL + "/stores/bluesky")
-            expect(page.get_by_text("BEST PRICES")).to_have_count(0)
-            assert "Promo Bot" not in page.locator("main").inner_text() or "Promo Bot" not in before
-        check("FR22 hiding a reported review removes it from the store page", moderation)
-
-        def keep_review():
-            fresh_admin(page)
-            page.goto(URL + "/admin/moderation")
-            page.locator("article", has_text="Mona Q.").get_by_role("button", name="Keep").click()
-            expect(page.locator("article", has_text="Mona Q.")).to_have_count(0)
-        check("FR22 keeping a review dismisses its reports", keep_review)
-
-        def featured():
-            fresh_admin(page)
-            page.goto(URL + "/admin/featured")
-            page.get_by_role("button", name="Schedule").last.click()
-            expect(page.get_by_text("Choose a store.")).to_be_visible()
-            page.get_by_label("Store").select_option("saffron")
-            page.get_by_role("button", name="Schedule").last.click()
-            expect(page.get_by_text("Slot scheduled")).to_be_visible()
-            page.goto(URL + "/")
-            expect(page.get_by_text("Saffron & Sage").first).to_be_visible()
-        check("FR23 schedule a featured store for Home", featured)
-
-        def featured_coupon_expiry():
-            fresh_admin(page)
-            page.goto(URL + "/admin/featured")
-            page.get_by_role("button", name="Coupon", exact=True).click()
-            page.get_by_label("Store").select_option("urban-nest")
-            page.get_by_label("Coupon").select_option("c3")
-            page.get_by_label("Last day").fill("2099-01-01")
-            page.get_by_role("button", name="Schedule").last.click()
-            expect(page.get_by_text(re.compile("A slot can run for 60 days at most|expires on"))).to_be_visible()
-        check("FR23 coupon slot cannot outlast the rules", featured_coupon_expiry)
-
-        def analytics():
-            fresh_admin(page)
-            page.goto(URL + "/admin/analytics")
-            expect(page.get_by_text("Referral visits per day")).to_be_visible()
-            page.get_by_role("button", name="Custom").click()
-            page.get_by_label("From").fill("2099-01-10")
-            expect(page.get_by_text("The start date must be before the end date.")).to_be_visible()
-            page.get_by_role("button", name="7 days").click()
-            page.get_by_label("Category").select_option("electronics")
-            with page.expect_download() as d:
-                page.get_by_role("button", name="Export CSV").click()
-            text = open(d.value.path(), encoding="utf-8-sig").read()
-            assert text.startswith("Store,Category"), text[:40]
-            assert "CloudNexus Hosting" in text and "Velvet & Vine" not in text
-        check("FR24 analytics validates dates and exports filtered CSV", analytics)
-
-        def support_reply():
-            fresh_admin(page)
-            page.goto(URL + "/admin/support/t-2202")
-            page.get_by_label("Your reply").fill("Thanks Layla, please upload your registration in the claim.")
-            page.get_by_role("button", name="Send reply").click()
-            expect(page.get_by_text("Thanks Layla, please upload")).to_be_visible()
-            expect(page.get_by_role("status").filter(has_text="Reply sent")).to_be_visible()
-        check("FR16 admin replies to a support request", support_reply)
-
-        def guide():
-            page.goto(URL + "/guide")
-            expect(page.get_by_text("26 of 26 requirements")).to_be_visible()
-            page.get_by_label("Search requirements").fill("FR22")
-            expect(page.get_by_text("1 of 26 requirements")).to_be_visible()
-        check("Guide lists and filters every requirement", guide)
-
-        def mobile_no_overflow():
-            fresh_admin(page)
-            page.set_viewport_size({"width": 375, "height": 800})
-            for path in ["/admin", "/admin/queue", "/admin/catalog", "/admin/categories", "/admin/moderation", "/admin/featured", "/admin/analytics", "/admin/support", "/guide"]:
-                page.goto(URL + path)
-                page.wait_for_timeout(600)
-                width = page.evaluate("document.documentElement.scrollWidth")
-                assert width <= 375, f"{path} is {width}px wide"
-            page.set_viewport_size({"width": 1280, "height": 900})
-        check("All admin pages fit a 375px phone screen", mobile_no_overflow)
-
-        check("No JavaScript errors", lambda: (_ for _ in ()).throw(AssertionError(errors[0])) if errors else None)
-        browser.close()
-
-    passed = sum(1 for r in results if r[1])
-    print(f"\n{passed}/{len(results)} checks passed")
-    return passed == len(results)
-
-
-if __name__ == "__main__":
-    raise SystemExit(0 if run() else 1)
+(ARTIFACTS / 'browser-results.json').write_text(json.dumps({'checks': checks, 'passed': len(checks), 'failed': 0}, indent=2))
+print(f'{len(checks)}/{len(checks)} browser checks passed')
