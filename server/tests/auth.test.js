@@ -9,7 +9,7 @@ import request from "supertest";
 import app from "../app.js";
 import { connectDB, disconnectDB } from "../config/db.js";
 import { seedDatabase } from "../seed/seedDatabase.js";
-import { Session, User } from "../models/index.js";
+import { AccountToken, Session, User } from "../models/index.js";
 
 const api = request(app);
 const SHOPPER = { email: "noura@example.com", password: "Shopper#2026" };
@@ -40,6 +40,7 @@ describe("POST /api/auth/register", () => {
     assert.equal(res.body.user.role, "shopper");
     assert.equal(res.body.user.activated, false);
     assert.equal(res.body.user.passwordHash, undefined);
+    assert.match(res.body.activationLink, /^\/activate\?token=/);
     const saved = await User.findOne({ email: "sara@example.com" }).select("+passwordHash");
     assert.notEqual(saved.passwordHash, NEW_USER.password);
   });
@@ -96,7 +97,8 @@ describe("POST /api/auth/login", () => {
   });
 
   test("403 for inactive and suspended accounts", async () => {
-    expectError(await api.post("/api/auth/login").send({ email: "pending@example.com", password: "Shopper#2026" }), 403, "ACCOUNT_NOT_ACTIVATED");
+    const err = expectError(await api.post("/api/auth/login").send({ email: "pending@example.com", password: "Shopper#2026" }), 403, "ACCOUNT_NOT_ACTIVATED");
+    assert.match(err.details.activationLink, /^\/activate\?token=/);
     expectError(await api.post("/api/auth/login").send({ email: "blocked@example.com", password: "Shopper#2026" }), 403, "ACCOUNT_SUSPENDED");
   });
 
@@ -135,5 +137,48 @@ describe("Sessions, /me and logout", () => {
     assert.equal((await agent.post("/api/auth/logout")).status, 204);
     assert.equal(await Session.countDocuments(), 0);
     expectError(await agent.get("/api/me"), 401, "UNAUTHENTICATED");
+  });
+});
+
+/** The token part of "/activate?token=abc". */
+const tokenOf = (link) => link.split("token=")[1];
+
+describe("Activation and password reset links", () => {
+  test("the activation link works once, then the user can log in", async () => {
+    const { body } = await api.post("/api/auth/register").send(NEW_USER);
+    const token = tokenOf(body.activationLink);
+    assert.equal((await api.post("/api/auth/activate").send({ token })).status, 204);
+    assert.equal((await api.post("/api/auth/login").send(NEW_USER)).status, 200);
+    expectError(await api.post("/api/auth/activate").send({ token }), 400, "INVALID_TOKEN");
+  });
+
+  test("an expired or unknown link is rejected", async () => {
+    const { body } = await api.post("/api/auth/register").send(NEW_USER);
+    await AccountToken.updateMany({}, { expiresAt: new Date(Date.now() - 1000) });
+    expectError(await api.post("/api/auth/activate").send({ token: tokenOf(body.activationLink) }), 400, "INVALID_TOKEN");
+    expectError(await api.post("/api/auth/activate").send({ token: "x".repeat(43) }), 400, "INVALID_TOKEN");
+  });
+
+  test("forgot password gives no link for an unknown email", async () => {
+    const res = await api.post("/api/auth/forgot-password").send({ email: "nobody@example.com" });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.resetLink, null);
+  });
+
+  test("reset sets the new password and logs out every session", async () => {
+    const agent = await loginAs();
+    const { body } = await api.post("/api/auth/forgot-password").send({ email: SHOPPER.email });
+    const token = tokenOf(body.resetLink);
+    expectError(await api.post("/api/auth/reset-password").send({ token, password: "weak" }), 400, "VALIDATION_ERROR");
+    assert.equal((await api.post("/api/auth/reset-password").send({ token, password: "Brand#New2027" })).status, 204);
+    expectError(await agent.get("/api/me"), 401, "UNAUTHENTICATED");
+    expectError(await api.post("/api/auth/login").send(SHOPPER), 401, "INVALID_CREDENTIALS");
+    assert.equal((await api.post("/api/auth/login").send({ ...SHOPPER, password: "Brand#New2027" })).status, 200);
+  });
+
+  test("an activation link cannot reset a password", async () => {
+    const { body } = await api.post("/api/auth/register").send(NEW_USER);
+    const res = await api.post("/api/auth/reset-password").send({ token: tokenOf(body.activationLink), password: "Brand#New2027" });
+    expectError(res, 400, "INVALID_TOKEN");
   });
 });

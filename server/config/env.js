@@ -33,6 +33,8 @@ export const env = {
   RATE_LIMIT_PER_MINUTE: Number(process.env.RATE_LIMIT_PER_MINUTE) || 300,
   /** How long a login lasts (hours). Default: 7 days. */
   SESSION_HOURS: Number(process.env.SESSION_HOURS) || 168,
+  /** No email service: return password-reset links in the API response (default: not in production). */
+  EMAIL_LINKS_IN_RESPONSE: (process.env.EMAIL_LINKS_IN_RESPONSE ?? String(!isProduction)) === "true",
 };
 
 /** Stops with a clear message when a required variable is missing. */

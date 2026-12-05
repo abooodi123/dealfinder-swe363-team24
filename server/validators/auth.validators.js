@@ -46,3 +46,14 @@ export const registerBody = z
 
 /** POST /api/auth/login */
 export const loginBody = z.object({ email, password });
+
+const token = z.string().regex(/^[\w-]{20,100}$/, "This link is not valid.");
+
+/** POST /api/auth/activate */
+export const activateBody = z.object({ token });
+
+/** POST /api/auth/forgot-password */
+export const forgotPasswordBody = z.object({ email });
+
+/** POST /api/auth/reset-password */
+export const resetPasswordBody = z.object({ token, password: newPassword });
