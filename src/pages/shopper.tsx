@@ -747,7 +747,7 @@ const REPORT_REASONS = ["Spam or fake", "Offensive or abusive", "Not about this 
  * Buttons shown under each review on the Store details page.
  * The author gets Edit; everyone else can Report once (guests are asked to log in).
  */
-export function ReviewActions({ review, store }: { review: Review; store: Store }) {
+export function ReviewActions({ review, store }: { review: Review; store: Pick<Store, "id" | "name"> }) {
   const user = useCurrentUser();
   const toast = useToast();
   const [prompt, setPrompt] = useState(false);

@@ -1,0 +1,16 @@
+# Local MongoDB for development (needs Docker Desktop).
+#   npm run db:up     start it   (data is kept in the "dealfinder-mongo-data" volume)
+#   npm run db:down   stop it
+# Connection string for .env:  MONGODB_URI=mongodb://127.0.0.1:27017/dealfinder
+services:
+  mongo:
+    image: mongo:8
+    container_name: dealfinder-mongo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - dealfinder-mongo-data:/data/db
+
+volumes:
+  dealfinder-mongo-data:

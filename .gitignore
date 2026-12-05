@@ -29,3 +29,10 @@ desktop.ini
 
 # Local AI-assistant / editor settings
 .claude/
+
+# Python caches (browser tests)
+__pycache__/
+*.pyc
+
+# Vercel CLI
+.vercel/

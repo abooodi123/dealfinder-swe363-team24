@@ -87,6 +87,24 @@ export interface Store {
   contactEmail?: string;
 }
 
+/** Average rating (1-5, one decimal) and number of ratings. `average` is null when there are none. */
+export interface RatingInfo {
+  average: number | null;
+  count: number;
+}
+
+/**
+ * A store as returned by the public API (GET /api/stores, /api/stores/:id ...):
+ * the public fields of Store plus its rating, category and today's featured flag.
+ * Owner and admin data (broken-link counts, disable reasons, contact email) stays on the server.
+ */
+export interface PublicStore
+  extends Omit<Store, "brokenReports" | "disabledReason" | "contactEmail" | "websiteDown" | "baseRating" | "baseCount"> {
+  rating: RatingInfo;
+  category: Pick<Category, "id" | "name" | "icon"> | null;
+  featured: boolean;
+}
+
 export interface ReviewFlag {
   by: string;
   byRole: Role;

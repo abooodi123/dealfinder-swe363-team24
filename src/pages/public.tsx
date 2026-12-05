@@ -8,8 +8,11 @@
  *
  * No login is needed for any of these pages. Actions that need an account
  * (save, review, claim) show the log in prompt to guests.
+ *
+ * Data comes from the Express API (src/lib/publicApi.ts, server/routes/catalog.routes.js).
+ * Each page shows skeletons while loading and a "Try again" message if the request fails.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -39,31 +42,25 @@ import {
   Unplug,
   X,
 } from "lucide-react";
-import type { Store } from "../lib/types";
+import type { PublicStore, Review } from "../lib/types";
 import { cn, formatDate, hostname, isValidWebsite, plural } from "../lib/format";
-import { useDebouncedValue, useDocumentTitle, useSimulatedLoading } from "../lib/hooks";
-import { recordReferralClick, reportBrokenLink, useCurrentUser, useData } from "../lib/store";
+import { useDebouncedValue, useDocumentTitle } from "../lib/hooks";
+import { useCurrentUser } from "../lib/store";
+import { ApiError } from "../lib/api";
 import {
-  activeCoupons,
-  communityReviewCount,
-  featuredCoupons,
-  featuredStoreIds,
-  featuredStores,
-  getCategory,
-  getStore,
-  isActiveStore,
-  isPublicStore,
-  matchesQuery,
-  ratingDistribution,
+  fetchStorePage,
+  fetchWebsiteStatus,
+  recordReferral,
+  reportBrokenLink,
   SORT_LABELS,
-  sortStores,
-  storeCountByCategory,
-  storeRating,
-  suggestQuery,
-  visibleCategories,
-  visibleReviews,
+  useCategories,
+  useFeatured,
+  useHome,
+  useStoreDetails,
+  useStoreList,
   type SortOption,
-} from "../lib/selectors";
+  type StoreFilters,
+} from "../lib/publicApi";
 import {
   Alert,
   Badge,
@@ -83,11 +80,11 @@ import {
   Skeleton,
   Spinner,
   Stars,
+  useToast,
 } from "../ui/kit";
 import {
   CategoryIcon,
   CategoryTile,
-  ClosedBadge,
   CouponCard,
   FavoriteButton,
   FeaturedBadge,
@@ -118,6 +115,24 @@ function SectionHeading({ eyebrow, title, subtitle, action }: { eyebrow?: string
   );
 }
 
+/** Shown when a request fails: the server's message and a "Try again" button. */
+function LoadError({ error, onRetry, className }: { error: ApiError; onRetry: () => void; className?: string }) {
+  return (
+    <div role="alert" className={cn("flex flex-col gap-3 rounded-2xl border border-bad/30 bg-bad-soft p-5 sm:flex-row sm:items-center sm:justify-between", className)}>
+      <div className="flex items-start gap-3">
+        <TriangleAlert className="mt-0.5 size-5 shrink-0 text-bad" aria-hidden />
+        <div>
+          <p className="font-semibold">{error.isNetworkError ? "You seem to be offline" : "We could not load this section"}</p>
+          <p className="mt-0.5 text-sm text-muted">{error.message}</p>
+        </div>
+      </div>
+      <Button variant="secondary" icon={<RefreshCw className="size-4" />} onClick={onRetry} className="shrink-0">
+        Try again
+      </Button>
+    </div>
+  );
+}
+
 const SUGGESTED_SEARCHES = ["lamp", "hosting", "perfume"];
 
 /* ===================================================================== */
@@ -126,17 +141,13 @@ const SUGGESTED_SEARCHES = ["lamp", "hosting", "perfume"];
 
 export function HomePage() {
   useDocumentTitle("");
-  const data = useData();
+  const { data: home, error, reload } = useHome();
   const navigate = useNavigate();
   const user = useCurrentUser();
   const [query, setQuery] = useState("");
 
-  const verifiedCount = data.stores.filter((s) => isActiveStore(s) && s.verified).length;
-  const categories = visibleCategories(data);
-  const counts = storeCountByCategory(data);
-  const homeStores = featuredStores(data, "home");
-  const homeCoupons = featuredCoupons(data, "home");
-  const reviewCount = communityReviewCount(data);
+  const homeStores = home?.featuredStores ?? [];
+  const homeCoupons = home?.featuredCoupons ?? [];
 
   /** Search opens Explore with the text applied; an empty search opens every store (W02-1 #2, #3). */
   const onSearch = (e: FormEvent) => {
@@ -154,7 +165,7 @@ export function HomePage() {
         <Container className="relative py-20 text-center sm:py-28">
           <span className="inline-flex items-center gap-2 rounded-full border border-brand/30 bg-brand-soft px-3.5 py-1.5 text-sm font-semibold text-brand-text">
             <BadgeCheck className="size-4" aria-hidden />
-            {plural(verifiedCount, "verified store")} and counting
+            {home ? `${plural(home.stats.verifiedStores, "verified store")} and counting` : "Verified stores you can trust"}
           </span>
           <h1 className="mx-auto mt-6 max-w-4xl text-4xl leading-[1.05] font-bold sm:text-6xl lg:text-7xl">
             Find trusted online stores <span className="text-brand-text">by category.</span>
@@ -190,8 +201,8 @@ export function HomePage() {
                 </Link>
                 {i < SUGGESTED_SEARCHES.length - 2 ? ", " : i === SUGGESTED_SEARCHES.length - 2 ? " or " : ""}
               </span>
-            ))}{" "}
-            &middot; {plural(reviewCount, "community review")}
+            ))}
+            {home && <> &middot; {plural(home.stats.communityReviews, "community review")}</>}
           </p>
         </Container>
       </section>
@@ -229,11 +240,15 @@ export function HomePage() {
             </Button>
           }
         />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {categories.map((c) => (
-            <CategoryTile key={c.id} category={c} count={counts[c.id] ?? 0} />
-          ))}
-        </div>
+        {error && !home ? (
+          <LoadError error={error} onRetry={reload} />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-busy={!home}>
+            {home
+              ? home.categories.map((c) => <CategoryTile key={c.id} category={c} count={c.storeCount} />)
+              : Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-[76px] rounded-2xl sm:h-[124px]" />)}
+          </div>
+        )}
       </Container>
 
       {/* Featured stores (scheduled by administrators, W18) */}
@@ -302,8 +317,7 @@ const isPrice = (v: string | null): v is "1" | "2" | "3" => v === "1" || v === "
 
 export function ExplorePage() {
   useDocumentTitle("Explore stores");
-  const data = useData();
-  const loading = useSimulatedLoading(500);
+  const toast = useToast();
   const [params, setParams] = useSearchParams();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -314,14 +328,16 @@ export function ExplorePage() {
   const priceParam = params.get("price");
   const price = isPrice(priceParam) ? priceParam : "";
   const verifiedOnly = params.get("verified") === "1";
-  const includeClosed = params.get("closed") === "1";
   const sortParam = params.get("sort");
   const sort: SortOption = isSort(sortParam) ? sortParam : "rating-desc";
   const view = params.get("view") === "list" ? "list" : "grid";
 
-  const categories = visibleCategories(data);
+  const { data: categoryData, error: categoriesError, reload: reloadCategories } = useCategories();
+  const categories = categoryData?.items ?? [];
   const category = categories.find((c) => c.id === categoryParam);
-  const unknownCategory = categoryParam !== "" && !category; // FR02: the selected category must exist.
+  // FR02: the selected category must exist. Until the list arrives, trust the URL.
+  const unknownCategory = categoryData !== undefined && categoryParam !== "" && !category;
+  const categoryFilter = categoryData ? category?.id : categoryParam || undefined;
 
   const setParam = (changes: Record<string, string | null>) =>
     setParams(
@@ -348,33 +364,41 @@ export function ExplorePage() {
     if (q !== input.trim()) setInput(q);
   }, [q]);
 
-  // ---- Results
-  const counts = storeCountByCategory(data);
-  const results = useMemo(() => {
-    const list = data.stores.filter(
-      (s) =>
-        isPublicStore(s) &&
-        (includeClosed || s.listing === "active") &&
-        (!category || s.categoryId === category.id) &&
-        (!price || s.priceLevel === Number(price)) &&
-        (!verifiedOnly || s.verified) &&
-        matchesQuery(data, s, q),
-    );
-    return sortStores(data, list, sort);
-  }, [data, includeClosed, category, price, verifiedOnly, q, sort]);
-  const totalPublic = data.stores.filter((s) => isPublicStore(s) && (includeClosed || s.listing === "active")).length;
+  // ---- Results: the server filters, sorts and pages (FR02-FR04).
+  const filterValues: StoreFilters = { q, category: categoryFilter, price, verified: verifiedOnly, sort };
+  const list = useStoreList(filterValues, PAGE_SIZE);
+  const filterKey = [q, categoryFilter, price, verifiedOnly, sort].join("|");
+  const firstPage = list.data;
+  const loading = list.loading && !firstPage; // first visit: skeletons
+  const refreshing = list.loading && !!firstPage; // filters changed: keep the old results, dimmed
 
-  // ---- Load more
-  const filterKey = [q, category?.id, price, verifiedOnly, includeClosed, sort].join("|");
-  const [visible, setVisible] = useState(PAGE_SIZE);
-  useEffect(() => setVisible(PAGE_SIZE), [filterKey]);
-  const shown = results.slice(0, visible);
-  const remaining = results.length - shown.length;
+  // ---- Load more: the next pages are added below the first one.
+  const [more, setMore] = useState<{ key: string; items: PublicStore[]; nextPage: number }>({ key: "", items: [], nextPage: 2 });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const extraItems = more.key === filterKey ? more.items : [];
+  const shown = firstPage ? [...firstPage.items, ...extraItems.filter((s) => !firstPage.items.some((f) => f.id === s.id))] : [];
+  const total = firstPage?.total ?? 0;
+  const totalPublic = firstPage?.totalPublic ?? 0;
+  const remaining = Math.max(0, total - shown.length);
 
-  const noFilters = !q && !category && !price && !verifiedOnly && !includeClosed;
-  const activeFilterCount = [category, price, verifiedOnly, includeClosed].filter(Boolean).length;
-  const featuredToday = noFilters ? featuredStores(data, "explore") : [];
-  const suggestion = results.length === 0 && q ? suggestQuery(data, q) : null;
+  const loadMore = async () => {
+    const page = more.key === filterKey ? more.nextPage : 2;
+    setLoadingMore(true);
+    try {
+      const next = await fetchStorePage(filterValues, page, PAGE_SIZE);
+      setMore({ key: filterKey, items: [...extraItems, ...next.items], nextPage: page + 1 });
+    } catch (error) {
+      toast({ tone: "bad", title: "Could not load more stores", description: error instanceof ApiError ? error.message : "Please try again." });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const noFilters = !q && !categoryFilter && !price && !verifiedOnly;
+  const activeFilterCount = [categoryFilter, price, verifiedOnly].filter(Boolean).length;
+  const featured = useFeatured("explore", noFilters);
+  const featuredToday = noFilters ? (featured.data?.stores ?? []) : [];
+  const suggestion = firstPage && total === 0 && q ? (firstPage.suggestion ?? null) : null;
 
   const resetAll = () => {
     setInput("");
@@ -386,7 +410,6 @@ export function ExplorePage() {
   if (category) chips.push({ key: "category", label: category.name, clear: () => setParam({ category: null }) });
   if (price) chips.push({ key: "price", label: "$".repeat(Number(price)), clear: () => setParam({ price: null }) });
   if (verifiedOnly) chips.push({ key: "verified", label: "Verified only", clear: () => setParam({ verified: null }) });
-  if (includeClosed) chips.push({ key: "closed", label: "Including closed", clear: () => setParam({ closed: null }) });
 
   const filters = (
     <Card className="p-5 lg:sticky lg:top-24">
@@ -405,10 +428,15 @@ export function ExplorePage() {
           <option value="">All categories</option>
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name} ({counts[c.id] ?? 0})
+              {c.name} ({c.storeCount})
             </option>
           ))}
         </Select>
+        {categoriesError && !categoryData && (
+          <button type="button" onClick={reloadCategories} className="mt-1.5 text-xs font-semibold text-bad hover:underline">
+            Categories did not load. Try again
+          </button>
+        )}
       </Field>
 
       <div className="mt-5">
@@ -421,7 +449,6 @@ export function ExplorePage() {
 
       <div className="mt-5 space-y-3.5">
         <Checkbox label="Verified stores only" description="Ownership checked by our team" checked={verifiedOnly} onChange={(v) => setParam({ verified: v ? "1" : null })} />
-        <Checkbox label="Include closed stores" description="Stores that stopped taking orders" checked={includeClosed} onChange={(v) => setParam({ closed: v ? "1" : null })} />
       </div>
 
       <Button variant="ghost" fullWidth className="mt-5" onClick={resetAll} disabled={noFilters && sort === "rating-desc"}>
@@ -473,14 +500,16 @@ export function ExplorePage() {
           {/* Toolbar */}
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-muted" aria-live="polite">
-              {loading ? (
-                "Loading stores..."
-              ) : results.length === 0 ? (
+              {loading || !firstPage ? (
+                list.error ? "Stores could not be loaded" : "Loading stores..."
+              ) : refreshing ? (
+                "Updating results..."
+              ) : total === 0 ? (
                 <>No matching stores ({totalPublic} in total)</>
               ) : (
                 <>
-                  Showing <strong className="text-fg">{shown.length}</strong> of <strong className="text-fg">{results.length}</strong>{" "}
-                  {results.length === totalPublic ? (results.length === 1 ? "store" : "stores") : `matching ${results.length === 1 ? "store" : "stores"} (${totalPublic} in total)`}
+                  Showing <strong className="text-fg">{shown.length}</strong> of <strong className="text-fg">{total}</strong>{" "}
+                  {total === totalPublic ? (total === 1 ? "store" : "stores") : `matching ${total === 1 ? "store" : "stores"} (${totalPublic} in total)`}
                 </>
               )}
             </p>
@@ -543,12 +572,15 @@ export function ExplorePage() {
           )}
 
           {/* Results */}
-          <div className="mt-5">
-            {loading ? (
+          <div className={cn("mt-5 transition-opacity", refreshing && "pointer-events-none opacity-60")} aria-busy={list.loading}>
+            {list.error && firstPage && <LoadError error={list.error} onRetry={list.reload} className="mb-5" />}
+            {list.error && !firstPage ? (
+              <LoadError error={list.error} onRetry={list.reload} />
+            ) : loading || !firstPage ? (
               <div className={cn("grid grid-cols-1 gap-4", view === "grid" && "sm:grid-cols-2 xl:grid-cols-3")}>
                 {Array.from({ length: PAGE_SIZE }, (_, i) => (view === "grid" ? <StoreCardSkeleton key={i} /> : <StoreRowSkeleton key={i} />))}
               </div>
-            ) : results.length === 0 ? (
+            ) : total === 0 ? (
               <EmptyState
                 icon={<SearchX />}
                 title="No stores found"
@@ -585,12 +617,12 @@ export function ExplorePage() {
                 </ul>
                 {remaining > 0 && (
                   <div className="mt-8 flex justify-center">
-                    <Button variant="secondary" onClick={() => setVisible((v) => v + PAGE_SIZE)}>
+                    <Button variant="secondary" onClick={loadMore} loading={loadingMore} disabled={refreshing}>
                       Load more stores ({remaining} left)
                     </Button>
                   </div>
                 )}
-                {remaining === 0 && results.length > PAGE_SIZE && <p className="mt-8 text-center text-sm text-subtle">You have seen all {results.length} stores.</p>}
+                {remaining === 0 && total > PAGE_SIZE && <p className="mt-8 text-center text-sm text-subtle">You have seen all {total} stores.</p>}
               </>
             )}
           </div>
@@ -608,26 +640,36 @@ type ReviewSort = "newest" | "highest" | "lowest";
 
 export function StoreDetailsPage() {
   const { storeId } = useParams();
-  const data = useData();
   const user = useCurrentUser();
   const navigate = useNavigate();
-  const loading = useSimulatedLoading(350, storeId);
-  const store = getStore(data, storeId);
-  useDocumentTitle(store && isPublicStore(store) ? store.name : "Store not available");
+  const { data: details, error, loading, reload } = useStoreDetails(storeId);
+  // Ignore the previous store's answer while the next one loads (e.g. after clicking a related store).
+  const current = details && details.store.id === storeId ? details : undefined;
+  const store = current?.store;
+  useDocumentTitle(store ? store.name : error ? "Store not available" : "Loading store");
 
   const [visitOpen, setVisitOpen] = useState(false);
   const [prompt, setPrompt] = useState<null | "review" | "claim">(null);
   const [reviewSort, setReviewSort] = useState<ReviewSort>("newest");
 
-  if (loading) return <StoreDetailsSkeleton />;
+  if (!current || !store) {
+    if (loading || !error) return <StoreDetailsSkeleton />;
 
-  // FR05: only approved, public listings can be opened.
-  if (!store || !isPublicStore(store)) {
+    // FR05: only active, approved listings can be opened.
+    const unavailable = error.code === "STORE_UNAVAILABLE";
+    const notFound = error.code === "STORE_NOT_FOUND" || error.code === "VALIDATION_ERROR";
+    if (!unavailable && !notFound) {
+      return (
+        <Container className="py-20">
+          <LoadError error={error} onRetry={reload} />
+        </Container>
+      );
+    }
     return (
       <Container className="py-20">
         <EmptyState
           icon={<Unplug />}
-          title={store ? "This store is not available" : "Store not found"}
+          title={unavailable ? "This store is not available" : "Store not found"}
           action={
             <>
               <Button to="/explore" variant="primary">
@@ -637,26 +679,21 @@ export function StoreDetailsPage() {
             </>
           }
         >
-          {store
-            ? "The listing is waiting for review, hidden by its owner, or was removed by our team. It cannot be opened right now."
+          {unavailable
+            ? "The listing is waiting for review, hidden or closed by its owner, or was removed by our team. It cannot be opened right now."
             : "We could not find a store at this address. The link may be wrong or the store may have been removed."}
         </EmptyState>
       </Container>
     );
   }
 
-  const rating = storeRating(data, store);
-  const category = getCategory(data, store.categoryId);
-  const coupons = activeCoupons(data, store.id);
-  const reviews = visibleReviews(data, store.id);
-  const distribution = ratingDistribution(reviews);
-  const featured = featuredStoreIds(data).has(store.id);
+  const { rating, category, featured } = store;
+  const coupons = current.coupons;
+  // Public reviews come without moderation flags; the shared review components expect the full shape.
+  const reviews: Review[] = current.reviews.map((r) => ({ ...r, flags: [] }));
+  const distribution = current.ratingDistribution;
   const myReview = user ? reviews.find((r) => r.userId === user.id) : undefined;
-  const related = sortStores(
-    data,
-    data.stores.filter((s) => s.id !== store.id && s.categoryId === store.categoryId && isActiveStore(s)),
-    "rating-desc",
-  ).slice(0, 4);
+  const related = current.related;
 
   const sortedReviews = [...reviews].sort((a, b) =>
     reviewSort === "highest" ? b.rating - a.rating || b.createdAt - a.createdAt : reviewSort === "lowest" ? a.rating - b.rating || b.createdAt - a.createdAt : b.createdAt - a.createdAt,
@@ -691,7 +728,6 @@ export function StoreDetailsPage() {
                   </h1>
                   {store.verified ? <VerifiedBadge /> : <UnverifiedBadge />}
                   {featured && <FeaturedBadge />}
-                  {store.listing === "closed" && <ClosedBadge />}
                 </div>
                 <p className="mt-3 text-lg leading-relaxed text-muted">{store.description}</p>
                 <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-sm">
@@ -717,12 +753,6 @@ export function StoreDetailsPage() {
                 </div>
               </div>
             </div>
-
-            {store.listing === "closed" && (
-              <Alert tone="warn" className="mt-6" title="This store is closed">
-                The owner marked this listing as closed. Its website may not be taking orders right now.
-              </Alert>
-            )}
 
             <div className="mt-6 flex flex-col gap-3 border-t border-line pt-6 sm:flex-row sm:flex-wrap">
               <Button variant="primary" size="lg" iconRight={<ExternalLink className="size-4" />} onClick={() => setVisitOpen(true)}>
@@ -788,7 +818,7 @@ export function StoreDetailsPage() {
                 {reviews.length > 0 && (
                   <div className="space-y-1.5" aria-label="Written reviews by star rating">
                     {([5, 4, 3, 2, 1] as const).map((stars) => {
-                      const n = distribution[stars];
+                      const n = distribution[String(stars) as keyof typeof distribution] ?? 0;
                       const pct = reviews.length ? (n / reviews.length) * 100 : 0;
                       return (
                         <div key={stars} className="flex items-center gap-3 text-sm">
@@ -959,21 +989,24 @@ function StoreDetailsSkeleton() {
 
 /* --------------------- Visit official website (W04-3, W04-4) --------------------- */
 
-type VisitPhase = "checking" | "ready" | "opened" | "down" | "invalid";
+type VisitPhase = "checking" | "ready" | "opened" | "down" | "invalid" | "error";
 const reportedKey = (storeId: string) => `dealfinder.brokenReported.${storeId}`;
 
 /**
- * "You are leaving DealFinder" flow:
- * short reachability check -> leaving notice -> new tab + one referral click.
- * If the website does not respond twice, the shopper is told clearly and can report the broken link.
+ * "You are leaving DealFinder" flow (FR08):
+ * the server checks the website -> leaving notice -> new tab + one referral click recorded by the server.
+ * If the website does not respond, the shopper is told clearly and can report the broken link (once).
  */
-function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boolean; onClose: () => void }) {
+function VisitWebsiteModal({ store, open, onClose }: { store: PublicStore; open: boolean; onClose: () => void }) {
+  const toast = useToast();
   const [phase, setPhase] = useState<VisitPhase>("checking");
   const [attempt, setAttempt] = useState(0);
   const [reported, setReported] = useState(() => sessionStorage.getItem(reportedKey(store.id)) === "1");
+  const [reporting, setReporting] = useState(false);
+  const [checkError, setCheckError] = useState("");
   const host = hostname(store.websiteUrl);
 
-  // Run the (simulated) reachability check whenever the dialog opens or "Try again" is pressed.
+  // Ask the server whether the website is reachable whenever the dialog opens or "Try again" is pressed.
   useEffect(() => {
     if (!open) return;
     if (!isValidWebsite(store.websiteUrl)) {
@@ -981,20 +1014,46 @@ function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boole
       return;
     }
     setPhase("checking");
-    const timer = window.setTimeout(() => setPhase(store.websiteDown ? "down" : "ready"), 900);
-    return () => window.clearTimeout(timer);
-  }, [open, attempt, store.websiteUrl, store.websiteDown]);
+    let cancelled = false;
+    let timer = 0;
+    const started = Date.now();
+    fetchWebsiteStatus(store.id)
+      .then((status) => {
+        // Keep "Checking the website" on screen long enough to read.
+        timer = window.setTimeout(() => !cancelled && setPhase(status.reachable ? "ready" : "down"), Math.max(0, 700 - (Date.now() - started)));
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.code === "STORE_UNAVAILABLE") setPhase("invalid");
+        else {
+          setCheckError(error instanceof ApiError ? error.message : "Please try again.");
+          setPhase("error");
+        }
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, attempt, store.id, store.websiteUrl]);
 
   const onContinue = () => {
+    // Open the tab first (inside the click, so pop-up blockers allow it), then record the visit.
     window.open(store.websiteUrl, "_blank", "noopener,noreferrer");
-    recordReferralClick(store.id);
+    recordReferral(store.id).catch(() => undefined);
     setPhase("opened");
   };
 
-  const onReport = () => {
-    reportBrokenLink(store.id);
-    sessionStorage.setItem(reportedKey(store.id), "1");
-    setReported(true);
+  const onReport = async () => {
+    setReporting(true);
+    try {
+      await reportBrokenLink(store.id);
+      sessionStorage.setItem(reportedKey(store.id), "1");
+      setReported(true);
+    } catch (error) {
+      toast({ tone: "bad", title: "Report not sent", description: error instanceof ApiError ? error.message : "Please try again." });
+    } finally {
+      setReporting(false);
+    }
   };
 
   const backButton = (
@@ -1028,6 +1087,27 @@ function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boole
     );
   }
 
+  if (phase === "error") {
+    return (
+      <Modal
+        open={open}
+        onClose={onClose}
+        size="sm"
+        icon={<TriangleAlert />}
+        title="We could not check the website"
+        description={checkError}
+        footer={
+          <>
+            {backButton}
+            <Button variant="primary" icon={<RefreshCw className="size-4" />} onClick={() => setAttempt((a) => a + 1)}>
+              Try again
+            </Button>
+          </>
+        }
+      />
+    );
+  }
+
   if (phase === "down") {
     return (
       <Modal
@@ -1035,11 +1115,11 @@ function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boole
         onClose={onClose}
         icon={<Unplug />}
         title={`${host} is not responding`}
-        description="We tried twice and could not reach the store's website. It may be down for maintenance. We did not send you to a broken page."
+        description="We could not reach the store's website. It may be down for maintenance. We did not send you to a broken page."
         footer={
           <>
             {backButton}
-            <Button onClick={onReport} disabled={reported} icon={reported ? <CircleCheck className="size-4" /> : <TriangleAlert className="size-4" />}>
+            <Button onClick={onReport} disabled={reported} loading={reporting} icon={reported ? <CircleCheck className="size-4" /> : <TriangleAlert className="size-4" />}>
               {reported ? "Report sent" : "Report broken link"}
             </Button>
             <Button variant="primary" icon={<RefreshCw className="size-4" />} onClick={() => setAttempt((a) => a + 1)}>
@@ -1098,13 +1178,7 @@ function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boole
           </Button>
         </>
       }
-    >
-      {store.listing === "closed" && (
-        <Alert tone="warn" title="This store is marked as closed">
-          It may not be taking orders right now.
-        </Alert>
-      )}
-    </Modal>
+    />
   );
 }
 
@@ -1114,11 +1188,11 @@ function VisitWebsiteModal({ store, open, onClose }: { store: Store; open: boole
 
 export function NotFoundPage() {
   useDocumentTitle("Page not found");
-  const data = useData();
+  const { data: categoryData } = useCategories();
   const navigate = useNavigate();
   const location = useLocation();
   const [query, setQuery] = useState("");
-  const categories = visibleCategories(data).slice(0, 6);
+  const categories = (categoryData?.items ?? []).slice(0, 6);
 
   return (
     <Container className="py-16 sm:py-24">

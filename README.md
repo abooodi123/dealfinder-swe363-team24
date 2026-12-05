@@ -1,6 +1,6 @@
 # DealFinder
 
-**SWE 363 Web Engineering · Team 24 (Section 02) · Milestone 4: Front-End Prototype**
+**SWE 363 Web Engineering · Team 24 (Section 02) · Milestone 5: Back-End (Node.js, Express, MongoDB)**
 
 DealFinder is an online store directory that helps shoppers **find, compare and visit trusted online stores**.
 Shoppers browse verified stores by category, filter by price level, sort by community rating, read reviews,
@@ -9,8 +9,10 @@ and administrators verify stores and moderate content so the "Verified" badge ke
 
 DealFinder does **not** sell products or process payments. It links to each retailer's own website.
 
-> This milestone is a fully interactive **front-end prototype** built with React. All data is fictional and
-> kept in the browser (localStorage). The Node.js back end is planned for Milestone 5.
+> **Milestone 5:** the React front end (Milestone 4) now talks to a **Node.js + Express REST API** backed by
+> **MongoDB**. Public browsing (Home, Explore, Store details) already reads from the API; the account, owner and
+> administrator pages are being moved from the browser-only prototype data to the API by Members 2–4.
+> All data is fictional.
 
 ---
 
@@ -19,7 +21,10 @@ DealFinder does **not** sell products or process payments. It links to each reta
 - [Features](#features)
 - [Tech stack and dependencies](#tech-stack-and-dependencies)
 - [Getting started](#getting-started)
+- [Environment variables](#environment-variables)
 - [Usage](#usage)
+- [API reference](#api-reference)
+- [Testing](#testing)
 - [Project structure](#project-structure)
 - [Routes](#routes)
 - [Team members and roles](#team-members-and-roles)
@@ -45,9 +50,10 @@ DealFinder has 24 functional requirements (FR01–FR24) across three roles, defi
 ### Public pages (Member 1)
 
 - **Home** – search box, suggested searches, category tiles with live store counts, featured stores and coupons scheduled by administrators, and a store-owner call to action.
-- **Explore** – search as you type (name, description, keywords, category), category filter, price filter ($ / $$ / $$$), *Verified only* and *Include closed* options, sort by highest rating / lowest rating / most reviews (stores without ratings always last), grid or list view, *Featured today*, removable filter chips, *Load more*, and a helpful empty state with a *Did you mean …?* suggestion. Filters are kept in the URL, so results can be shared and the Back button works.
-- **Store details** – profile, Verified / Featured / Closed badges, star rating, active coupons only (click to copy), visible reviews with rating breakdown and sorting, owner replies, related stores and an *About this listing* panel.
-- **Visit official website** – a short reachability check, the *You are leaving DealFinder* notice, then the store opens in a new tab and one referral click is recorded. If the website is down, the shopper is told clearly and can report the broken link (once).
+- **Explore** – search as you type (name, description, keywords, category), category filter, price filter ($ / $$ / $$$), *Verified only* option, sort by highest rating / lowest rating / most reviews (stores without ratings always last), grid or list view, *Featured today*, removable filter chips, *Load more*, and a helpful empty state with a *Did you mean …?* suggestion. Filters are kept in the URL, so results can be shared and the Back button works. Searching, filtering, sorting and paging run on the server (`GET /api/stores`). Following Milestone 3, only **active, approved** listings are shown (hidden, closed, pending and disabled stores are not).
+- **Store details** – profile, Verified / Featured badges, star rating, active coupons only (click to copy), visible reviews with rating breakdown and sorting, owner replies, related stores and an *About this listing* panel, all from one request (`GET /api/stores/:id`).
+- **Visit official website** – the server checks the website, the *You are leaving DealFinder* notice appears, then the store opens in a new tab and the server records one referral visit. If the website is down, the shopper is told clearly and can report the broken link (once); the report is counted and the store owner is notified.
+- **Loading and errors** – every public page shows skeletons while loading and a clear message with *Try again* if the server cannot be reached.
 - **Guest actions** – saving a store as a guest opens a *Log in to save* prompt; after logging in the user returns to the same store and it is saved automatically.
 - **404 and error screens** – a friendly not-found page with search and category links, an error boundary that shows *This page hit a problem* instead of a blank screen, and an *Access denied* page for the wrong role.
 
@@ -98,8 +104,14 @@ Every decision is written to the activity log, and the affected store owner gets
 | Routing | [React Router](https://reactrouter.com) (`react-router-dom`) | 7 |
 | Icons | [Lucide React](https://lucide.dev) | 1.x |
 | Fonts | Inter (body) and Outfit (headings) from Google Fonts | – |
-
-No API keys or environment variables are needed for this milestone (see `.env.example`).
+| **Back end** runtime | [Node.js](https://nodejs.org) | 20.19+ (tested on 24) |
+| Web framework | [Express](https://expressjs.com) | 5 |
+| Database | [MongoDB](https://www.mongodb.com) (local Docker or MongoDB Atlas) | 8 |
+| Database library | [Mongoose](https://mongoosejs.com) | 9 |
+| Input validation | [Zod](https://zod.dev) | 4 |
+| Security | [Helmet](https://helmetjs.github.io) (headers), [cors](https://github.com/expressjs/cors), [express-rate-limit](https://github.com/express-rate-limit/express-rate-limit) | 8 / 2 / 8 |
+| Configuration | [dotenv](https://github.com/motdotla/dotenv) | 18 |
+| Development tools | [concurrently](https://github.com/open-cli-tools/concurrently) (run web + API), [tsx](https://tsx.is) (seed script), [Supertest](https://github.com/ladjs/supertest) (API tests), Docker Desktop (local MongoDB) | – |
 
 ---
 
@@ -107,33 +119,62 @@ No API keys or environment variables are needed for this milestone (see `.env.ex
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org) **20 or newer** (includes npm)
+- [Node.js](https://nodejs.org) **20.19 or newer** (includes npm)
 - Git
+- A MongoDB database, either:
+  - **Local (recommended for development):** [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `npm run db:up` starts MongoDB 8 from `compose.yaml`, or
+  - **Cloud:** a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster (see [Environment variables](#environment-variables)).
 
-### Installation
+### Installation and first run
 
 ```bash
 git clone https://github.com/abooodi123/dealfinder-swe363-team24.git
 cd dealfinder-swe363-team24
 npm install
+cp .env.example .env      # Windows PowerShell: Copy-Item .env.example .env
+npm run db:up             # start the local MongoDB (Docker). Skip if you use Atlas.
+npm run seed              # load the demo data into the database
+npm run dev               # start the API (port 4000) and the React app (port 5173)
 ```
 
-### Run the development server
+Open <http://localhost:5173>. The React app sends every `/api` request to the Express server
+(Vite proxy), so the browser sees one website, exactly like the deployed version.
+Check the server at <http://localhost:4000/api/health>.
 
-```bash
-npm run dev
-```
+`npm run seed` deletes the DealFinder collections and loads the demo data again, so you can always
+return to a known state. It refuses to touch a non-local database unless you add `-- --yes`.
 
-Open <http://localhost:5173> in your browser.
-
-### Other scripts
+### Scripts
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Start the development server with hot reload |
-| `npm run build` | Type-check and build the production files into `dist/` |
-| `npm run preview` | Serve the production build locally |
+| `npm run dev` | Start the API and the React app together (both reload on changes) |
+| `npm run dev:api` | Start only the API on <http://localhost:4000/api> |
+| `npm run dev:web` | Start only the React app on <http://localhost:5173> |
+| `npm run seed` | Replace the database contents with the demo data |
+| `npm run test:api` | Run the API tests against a separate test database |
+| `npm run db:up` / `npm run db:down` | Start / stop the local MongoDB in Docker |
+| `npm run build` | Type-check and build the React app into `dist/` |
+| `npm start` | Serve the API **and** the built React app on one port (run `npm run build` first) |
+| `npm run preview` | Serve the built React app only |
 | `npm run typecheck` | Run the TypeScript compiler without building |
+
+---
+
+## Environment variables
+
+Copy `.env.example` to `.env` and adjust it. `.env` is git-ignored; never commit it or paste real values into
+chats, issues or AI tools. The server checks the variables at start-up and stops with a clear message if
+`MONGODB_URI` is missing.
+
+| Variable | Used by | Required | Example / default | Purpose |
+|---|---|---|---|---|
+| `MONGODB_URI` | API | **Yes** | `mongodb://127.0.0.1:27017/dealfinder` | MongoDB connection string. For Atlas use the string from *Atlas → Connect → Drivers* and put the database name `/dealfinder` before the `?`. |
+| `PORT` | API | No | `4000` | Port of the local API server (ignored on Vercel). |
+| `NODE_ENV` | API | No | `development` | `production` turns off request logging and trusts the hosting proxy. |
+| `CLIENT_ORIGIN` | API | No | *(empty)* | Extra web origins allowed to call the API from a browser (CORS), comma-separated. Leave empty when the app and API share one domain. |
+| `RATE_LIMIT_PER_MINUTE` | API | No | `300` | Requests per minute allowed from one IP address to `/api`. |
+| `VITE_API_URL` | React app | No | *(empty)* | Base URL of the API if it runs on another domain. Only `VITE_` variables reach the browser, so never put secrets in them. |
 
 ### Browser tests (Member 4)
 
@@ -163,6 +204,8 @@ Use the orange **Prototype tools** button (bottom-left of every page) to sign in
 | Administrator | `admin@dealfinder.app` | `Admin#2026` |
 
 Prototype tools can also switch between dark and light mode and **reset the demo data** to its original state.
+Pages already connected to the API read the MongoDB database instead: to reset it, run `npm run seed`.
+The same accounts exist in the database, with hashed passwords.
 
 ### Things to try (public pages)
 
@@ -179,20 +222,233 @@ Prototype tools can also switch between dark and light mode and **reset the demo
 
 ---
 
+## API reference
+
+All endpoints are under **`/api`** (locally `http://localhost:4000/api`, or `http://localhost:5173/api`
+through the dev proxy). Requests and responses use JSON. Dates are numbers (milliseconds since 1970);
+calendar days such as coupon expiry are `"YYYY-MM-DD"` strings in Saudi Arabia's time zone.
+
+### Conventions
+
+**Errors** always have the same shape and an HTTP status code that matches the problem:
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Some fields are not valid.",
+             "details": [{ "field": "price", "message": "Use 1 ($), 2 ($$) or 3 ($$$).", "in": "query" }] } }
+```
+
+| Status | `code` examples | When |
+|---|---|---|
+| 200 / 201 | – | Success (201 when something was created or counted) |
+| 400 | `VALIDATION_ERROR`, `INVALID_CATEGORY`, `INVALID_JSON`, `INVALID_VALUE` | Invalid input; `details` lists each field |
+| 401 / 403 | `UNAUTHENTICATED`, `FORBIDDEN` | Not logged in / wrong role (accounts: Member 2) |
+| 404 | `STORE_NOT_FOUND`, `STORE_UNAVAILABLE`, `COUPON_UNAVAILABLE`, `ROUTE_NOT_FOUND` | Missing or not public |
+| 409 | `DUPLICATE` | A unique value already exists (e.g. email, coupon code) |
+| 413 | `PAYLOAD_TOO_LARGE` | Body larger than 200 KB |
+| 429 | `RATE_LIMITED` | Too many requests from one IP address |
+| 503 | `WEBSITE_UNREACHABLE`, `DATABASE_UNAVAILABLE` | A dependency is not responding |
+| 500 | `INTERNAL_ERROR` | Unexpected error (details are logged on the server only) |
+
+**Stores** in public responses (`PublicStore` in `src/lib/types.ts`) contain the public fields of a store plus
+`rating` `{ average, count }` (`average` is `null` when there are no ratings), `category` `{ id, name, icon }`
+and `featured` (featured anywhere today). Owner and admin data (broken-link counts, contact email, disable
+reasons) is never sent.
+
+### Public endpoints (Member 1, no login needed)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/health` | Server and database status |
+| GET | `/api/home` | Home page: stats, categories with counts, today's featured stores and coupons |
+| GET | `/api/categories` | Visible categories with their number of public stores |
+| GET | `/api/stores` | Search, filter, sort and page through public stores (FR02–FR04) |
+| GET | `/api/stores/:id` | Store details: store, active coupons, visible reviews, star breakdown, related stores (FR05) |
+| GET | `/api/featured?location=home\|explore` | Today's featured stores and coupons for a place (FR23) |
+| GET | `/api/stores/:id/website` | Is the official website reachable? (FR08) |
+| POST | `/api/stores/:id/referrals` | Count one visit to the official website (FR08) |
+| POST | `/api/stores/:id/broken-reports` | Report that the website did not open; notifies the owner |
+| POST | `/api/coupons/:id/copies` | Count one copy of a live coupon code |
+
+#### `GET /api/stores`
+
+| Query parameter | Values | Default |
+|---|---|---|
+| `q` | Search text (≤ 100 characters). Every word must appear in the name, description, keywords or category name; partial words match. | – |
+| `category` | Category id, e.g. `home`. Must exist (`400 INVALID_CATEGORY` otherwise). | all |
+| `price` | `1` ($), `2` ($$) or `3` ($$$) | all |
+| `verified` | `1` = verified stores only | all |
+| `sort` | `rating-desc`, `rating-asc`, `reviews` (stores without ratings always last) | `rating-desc` |
+| `page`, `limit` | Page number (≥ 1) and page size (1–50) | `1`, `12` |
+
+```bash
+curl "http://localhost:4000/api/stores?category=home&price=2&sort=rating-asc&limit=2"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "urban-nest-kids", "name": "Urban Nest Kids", "description": "Playful furniture and storage for children’s rooms.",
+      "categoryId": "home", "priceLevel": 2, "websiteUrl": "https://urbannestkids.com", "keywords": ["kids", "furniture", "storage"],
+      "ownerId": "u-omar", "hue": 79, "approval": "approved", "listing": "active", "verified": true, "disabled": false,
+      "addedBy": "owner", "createdAt": 1790388870931, "updatedAt": 1796436871238,
+      "rating": { "average": 4.3, "count": 58 },
+      "category": { "id": "home", "name": "Home & Garden", "icon": "House" },
+      "featured": false
+    },
+    { "id": "loom-linen", "name": "Loom & Linen", "...": "..." }
+  ],
+  "page": 1, "limit": 2, "total": 3, "totalPublic": 17, "hasMore": true
+}
+```
+
+When nothing matches a search, the response also has a suggestion:
+
+```bash
+curl "http://localhost:4000/api/stores?q=parfume"
+# { "items": [], "page": 1, "limit": 12, "total": 0, "totalPublic": 17, "hasMore": false, "suggestion": "perfume" }
+```
+
+```bash
+curl "http://localhost:4000/api/stores?price=7&sort=cheap"
+# 400 { "error": { "code": "VALIDATION_ERROR", "message": "Some fields are not valid.", "details": [
+#   { "field": "price", "message": "Use 1 ($), 2 ($$) or 3 ($$$).", "in": "query" },
+#   { "field": "sort", "message": "Use rating-desc, rating-asc or reviews.", "in": "query" } ] } }
+```
+
+#### `GET /api/stores/:id`
+
+```bash
+curl http://localhost:4000/api/stores/urban-nest
+```
+
+```json
+{
+  "store": { "id": "urban-nest", "name": "Urban Nest", "rating": { "average": 4.6, "count": 332 },
+             "category": { "id": "home", "name": "Home & Garden", "icon": "House" }, "featured": false, "...": "..." },
+  "coupons": [ { "id": "c3", "storeId": "urban-nest", "code": "NEST15", "title": "15% off lighting",
+                 "description": "Applies to all lamps and light fixtures.", "kind": "percent", "value": 15,
+                 "expiresAt": "2027-01-19", "active": true, "copies": 141, "createdAt": 1793844870931 } ],
+  "reviews": [ { "id": "r-urban-nest-noorb-0", "storeId": "urban-nest", "userId": null, "userName": "Noor B.", "rating": 3,
+                 "comment": "Shipping took six days. The lamp is lovely but I expected it sooner.",
+                 "createdAt": 1796418870931, "status": "visible", "inBase": true } ],
+  "ratingDistribution": { "1": 0, "2": 0, "3": 1, "4": 1, "5": 2 },
+  "related": [ { "id": "loom-linen", "...": "..." } ]
+}
+```
+
+| Case | Response |
+|---|---|
+| Closed, hidden, pending, rejected or disabled listing | `404 { "error": { "code": "STORE_UNAVAILABLE", "message": "This store is not available right now." } }` |
+| No store with this id | `404 STORE_NOT_FOUND` |
+| Id that is not a slug (`/api/stores/Bad Id`) | `400 VALIDATION_ERROR` |
+
+#### `GET /api/home`
+
+```json
+{
+  "stats": { "publicStores": 17, "verifiedStores": 15, "communityReviews": 24 },
+  "categories": [ { "id": "electronics", "name": "Electronics", "icon": "Cpu", "hidden": false,
+                    "createdAt": 1796436770931, "updatedAt": 1796436871091, "storeCount": 4 } ],
+  "featuredStores": [ { "id": "velvet-vine", "...": "..." }, { "id": "cloudnexus", "...": "..." } ],
+  "featuredCoupons": [ { "coupon": { "id": "c2", "code": "THREADS15", "...": "..." }, "store": { "id": "velvet-vine", "...": "..." } } ]
+}
+```
+
+`GET /api/featured?location=explore` returns `{ "location": "explore", "stores": [...], "coupons": [...] }`.
+Each place shows at most **3** items per day (Milestone 3, W18) and skips stores or coupons that are no longer available.
+
+#### Official website and counters
+
+```bash
+curl http://localhost:4000/api/stores/urban-nest/website
+# 200 { "storeId": "urban-nest", "url": "https://urbannest.sa", "host": "urbannest.sa", "reachable": true }
+
+curl -X POST http://localhost:4000/api/stores/urban-nest/referrals
+# 201 { "recorded": true, "url": "https://urbannest.sa" }
+
+curl -X POST http://localhost:4000/api/stores/palm-pine/referrals
+# 503 { "error": { "code": "WEBSITE_UNREACHABLE", "message": "palmandpine.sa is not responding right now." } }
+
+curl -X POST http://localhost:4000/api/stores/palm-pine/broken-reports
+# 201 { "reported": true }
+
+curl -X POST http://localhost:4000/api/coupons/c3/copies
+# 201 { "copies": 142 }
+curl -X POST http://localhost:4000/api/coupons/c4/copies      # expired coupon
+# 404 { "error": { "code": "COUPON_UNAVAILABLE", "message": "This coupon is no longer available." } }
+```
+
+In the demo data, *Palm & Pine Decor* is marked as a website that does not respond (`websiteDown`), so the
+"website down" flow can be shown without depending on a real external site.
+
+Referral visits, coupon copies and broken-link reports are counted per store per day in the `storeactivities`
+collection (used by the owner and administrator analytics).
+
+### Accounts, owner and administrator endpoints (Members 2–4)
+
+These sections are added by each member as their routes are built (see [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+- **Accounts, favorites and reviews (Member 2):** `/api/auth/...`, `/api/me/...`, `/api/stores/:id/reviews` – *to be documented by Member 2.*
+- **Store owner portal (Member 3):** `/api/portal/...` – *to be documented by Member 3.*
+- **Administrator portal (Member 4):** `/api/admin/...` – *to be documented by Member 4.*
+
+---
+
+## Testing
+
+### API tests
+
+`server/tests/` checks the API with [Supertest](https://github.com/ladjs/supertest) and Node's built-in test
+runner. Each test starts from freshly seeded data in a separate database (`dealfinder_test`), so your
+development data is never changed.
+
+```bash
+npm run db:up       # local MongoDB must be running
+npm run test:api
+```
+
+The public catalog tests (34) cover search, filters, sorting (unrated last), paging, suggestions, store
+details, hidden reviews and expired coupons, featured limits, referral and coupon counters, owner
+notifications, rating recalculation, one review per shopper, validation errors, unknown routes, broken
+JSON, large bodies, security headers and CORS.
+
+You can also try every endpoint by hand with the `curl` examples above or with Postman.
+
+---
+
 ## Project structure
 
 ```
 .
 ├── index.html               # HTML entry (fonts, theme bootstrap)
 ├── public/                  # Static files served as-is (favicon)
+├── api/
+│   └── index.js             # Vercel serverless entry: exports the Express app
+├── server/                  # Back end (Node.js + Express + MongoDB)
+│   ├── index.js             # Local start: connect to MongoDB, listen on PORT
+│   ├── app.js               # Express app: security, JSON, routes, 404, error handler
+│   ├── config/              # env.js (environment variables), db.js (MongoDB connection)
+│   ├── models/              # Mongoose schemas, one per collection (index.js lists owners)
+│   ├── routes/              # URL -> middleware -> controller, one file per member
+│   ├── controllers/         # Read the validated request, call a service, send the response
+│   ├── services/            # Business rules and database queries
+│   ├── validators/          # Zod schemas for params, query strings and bodies
+│   ├── middleware/          # validate, errorHandler, security (CORS, headers, rate limits), auth
+│   ├── utils/               # ApiError, ids, dates, password hashing, toClient (JSON shape)
+│   ├── seed/                # npm run seed: loads the demo data from src/lib/seed.ts
+│   └── tests/               # API tests (Supertest)
+├── compose.yaml             # Local MongoDB in Docker (npm run db:up)
 ├── src/
 │   ├── main.tsx             # React entry: router + toast provider
 │   ├── App.tsx              # All routes and the role guard (RequireRole)
 │   ├── index.css            # Tailwind import + design tokens (dark and light theme)
 │   ├── lib/                 # Data and logic (no UI)
-│   │   ├── types.ts         # Data model shared by every page
+│   │   ├── api.ts           # API client: api.get/post..., useApi() hook, ApiError
+│   │   ├── publicApi.ts     # Member 1: typed requests and hooks for the public pages
+│   │   ├── types.ts         # Data model shared by every page (and by the API responses)
 │   │   ├── seed.ts          # Fictional demo data and demo accounts
-│   │   ├── store.ts         # In-browser database: useData(), update(), login(), actions
+│   │   ├── store.ts         # Prototype in-browser data (pages not yet moved to the API)
 │   │   ├── selectors.ts     # Queries: public stores, ratings, coupons, featured, search, sort
 │   │   ├── format.ts        # Formatting and validation helpers
 │   │   ├── hooks.ts         # Reusable React hooks
@@ -216,7 +472,7 @@ Prototype tools can also switch between dark and light mode and **reset the demo
 │   └── DESIGN.md            # Design system: colours, type, components (matches Figma)
 ├── CONTRIBUTING.md          # How the team adds pages, uses the kit and the data store
 ├── AI_USAGE.md              # AI usage declaration (required)
-└── .env.example             # No variables needed in Milestone 4
+└── .env.example             # Environment variables (copy to .env)
 ```
 
 ---
@@ -226,7 +482,7 @@ Prototype tools can also switch between dark and light mode and **reset the demo
 | Path | Page | Access | Owner |
 |---|---|---|---|
 | `/` | Home | Everyone | Member 1 |
-| `/explore` | Explore stores (query: `q`, `category`, `price`, `verified`, `closed`, `sort`, `view`) | Everyone | Member 1 |
+| `/explore` | Explore stores (query: `q`, `category`, `price`, `verified`, `sort`, `view`) | Everyone | Member 1 |
 | `/stores/:storeId` | Store details | Everyone | Member 1 |
 | `/login`, `/signup`, `/signup/owner`, `/forgot-password`, `/activate` | Authentication | Everyone | Member 2 |
 | `/favorites`, `/stores/:storeId/review` | Favorites, Write a review | Shopper | Member 2 |
@@ -259,8 +515,8 @@ Guests who open a protected page are sent to Log in and brought back afterwards;
 
 | Member | Name | Role | Main files |
 |---|---|---|---|
-| Member 1 | Abdullah Ewidah | Public UI and Design Lead: Figma reference, shared layout and UI kit, Home, Explore, Store details, 404 | `src/pages/public.tsx`, `src/ui/*`, `src/index.css`, `src/App.tsx` |
-| Member 2 | _to be confirmed_ | Authentication and Shopper Features | `src/pages/auth.tsx`, `src/pages/shopper.tsx` |
+| Member 1 | Abdullah Ewidah | Public UI and Design Lead: Figma reference, shared layout and UI kit, Home, Explore, Store details, 404. Milestone 5: server foundation (Express, MongoDB, schemas, seed, API client, error handling) and public catalog API | `src/pages/public.tsx`, `src/ui/*`, `src/lib/api.ts`, `src/lib/publicApi.ts`, `server/` foundation, `server/*/catalog*`, `server/services/activity.service.js` |
+| Member 2 | Naser Almasoud | Authentication and Shopper Features | `src/pages/auth.tsx`, `src/pages/shopper.tsx` |
 | Member 3 | Turki Andous | Store Owner Portal: owner dashboard, listing status, store profile, store submission and ownership verification, listing claims, applications and resubmission, coupons, review replies, owner analytics, platform support | `src/pages/owner.tsx`, `ownerParts.tsx`, `ownerTools.tsx`, owner routes in `src/App.tsx` |
 | Member 4 | Mahdi Al Hashem | Administrator Portal and Quality: admin overview, submissions, catalog, categories, moderation, featured content, analytics, admin support, requirements guide, browser tests, documentation | `src/pages/admin.tsx`, `admin2.tsx`, `system.tsx`, admin routes in `src/App.tsx`, `tests/`, `README.md`, `AI_USAGE.md` |
 
