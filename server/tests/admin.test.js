@@ -53,6 +53,16 @@ const assertError = (res, status, code) => {
 };
 
 describe("administrator permissions and paging", () => {
+  test("accepts Vercel rewrite path metadata on no-input GET endpoints", async () => {
+    const overview = await admin
+      .get("/api/admin/dashboard?path=admin%2Fdashboard")
+      .expect(200);
+    assert.equal(typeof overview.body.counts.pending, "number");
+    const categories = await admin
+      .get("/api/admin/categories?path=admin%2Fcategories")
+      .expect(200);
+    assert.ok(Array.isArray(categories.body.items));
+  });
   test("every admin area denies guests, shoppers and owners", async () => {
     const shopper = await login("noura@example.com", "Shopper#2026");
     const owner = await login("faisal@example.com", "Owner#2026");
