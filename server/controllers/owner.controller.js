@@ -13,6 +13,10 @@ export async function dashboard(req, res) {
   res.json(await stores.getDashboard(req.user));
 }
 
+export async function badges(req, res) {
+  res.json(await stores.getBadges(req.user));
+}
+
 export async function listStores(req, res) {
   res.json(await stores.listStores(req.user, { approvedOnly: req.query.approved === "1" }));
 }

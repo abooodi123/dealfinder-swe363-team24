@@ -190,12 +190,14 @@ export async function getAnalytics(user, { storeId, days }) {
 
   const rows = await StoreActivity.find({ storeId: { $in: ids }, day: { $gte: prevStart, $lte: end } }).lean();
   const byDay = new Map();
+  const byStore = {};
   let previous = 0;
   let couponCopies = 0;
   for (const r of rows) {
     if (r.day <= prevEnd) previous += r.referrals;
     else {
       byDay.set(r.day, (byDay.get(r.day) ?? 0) + r.referrals);
+      byStore[r.storeId] = (byStore[r.storeId] ?? 0) + r.referrals;
       couponCopies += r.couponCopies ?? 0;
     }
   }
@@ -221,6 +223,8 @@ export async function getAnalytics(user, { storeId, days }) {
     newReviews,
     coupons: coupons.map((c) => ({ ...toClient(c), state: couponState(c, end) })),
     stores: stores.map(brief),
+    /** Visits in the period for each store in scope. */
+    visitsByStore: Object.fromEntries(ids.map((id) => [id, byStore[id] ?? 0])),
   };
 }
 

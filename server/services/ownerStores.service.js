@@ -81,6 +81,17 @@ function storeValues(input) {
   };
 }
 
+/** Referral visits per store over the last 30 days: { storeId: visits }. */
+async function visits30ByStore(storeIds) {
+  if (!storeIds.length) return {};
+  const day = today();
+  const rows = await StoreActivity.aggregate([
+    { $match: { storeId: { $in: storeIds }, day: { $gte: addDays(day, -29), $lte: day } } },
+    { $group: { _id: "$storeId", total: { $sum: "$referrals" } } },
+  ]);
+  return Object.fromEntries(rows.map((r) => [r._id, r.total]));
+}
+
 /** Sum of daily referral visits for the given stores between two days (inclusive). */
 async function visitsBetween(storeIds, from, to) {
   if (!storeIds.length) return 0;
@@ -102,20 +113,26 @@ export async function getDashboard(user) {
   const applications = await Application.find({ ownerId: user.id }).sort({ updatedAt: -1 }).lean();
   const approvedIds = stores.filter((s) => s.approval === "approved").map((s) => s._id);
 
-  const [visits30, visitsPrev30, liveCoupons, unanswered, tickets] = await Promise.all([
-    visitsBetween(approvedIds, addDays(day, -29), day),
+  const [perStore, visitsPrev30, liveCoupons, unanswered, tickets] = await Promise.all([
+    visits30ByStore(approvedIds),
     visitsBetween(approvedIds, addDays(day, -59), addDays(day, -30)),
     Coupon.countDocuments({ storeId: { $in: approvedIds }, active: true, expiresAt: { $gte: day } }),
     Review.countDocuments({ storeId: { $in: approvedIds }, status: "visible", reply: { $exists: false } }),
     SupportTicket.find({ ownerId: user.id, ownerUnread: true }, { ref: 1, subject: 1 }).sort({ updatedAt: -1 }).lean(),
   ]);
 
+  const visits30 = Object.values(perStore).reduce((sum, n) => sum + n, 0);
+
   // Latest application for each store, so each listing row can show its status.
   const latestApp = {};
   for (const a of applications) if (!latestApp[a.storeId]) latestApp[a.storeId] = a;
 
   return {
-    stores: stores.map((s) => ({ ...ownerStore(s), application: latestApp[s._id] ? toClient(latestApp[s._id]) : null })),
+    stores: stores.map((s) => ({
+      ...ownerStore(s),
+      visits30: perStore[s._id] ?? 0,
+      application: latestApp[s._id] ? toClient(latestApp[s._id]) : null,
+    })),
     summary: {
       liveListings: stores.filter(isPublicStore).length,
       totalStores: stores.length,
@@ -133,6 +150,15 @@ export async function getDashboard(user) {
   };
 }
 
+/** GET /portal/badges - small counters for the portal tabs. */
+export async function getBadges(user) {
+  const [needsChanges, unreadTickets] = await Promise.all([
+    Application.countDocuments({ ownerId: user.id, status: "needs_changes" }),
+    SupportTicket.countDocuments({ ownerId: user.id, ownerUnread: true }),
+  ]);
+  return { needsChanges, unreadTickets };
+}
+
 /** GET /portal/stores - the owner's listings, newest first. `?approved=1` keeps approved ones only. */
 export async function listStores(user, { approvedOnly = false } = {}) {
   const filter = { ownerId: user.id };
@@ -144,8 +170,16 @@ export async function listStores(user, { approvedOnly = false } = {}) {
 /** GET /portal/stores/:id - one listing with its latest application. */
 export async function getStore(user, storeId) {
   const store = await getOwnedStore(user, storeId);
-  const application = await Application.findOne({ storeId, ownerId: user.id }).sort({ submittedAt: -1 }).lean();
-  return { store: ownerStore(store), application: application ? toClient(application) : null };
+  const [application, perStore, liveCoupons] = await Promise.all([
+    Application.findOne({ storeId, ownerId: user.id }).sort({ submittedAt: -1 }).lean(),
+    visits30ByStore([storeId]),
+    Coupon.countDocuments({ storeId, active: true, expiresAt: { $gte: today() } }),
+  ]);
+  return {
+    store: ownerStore(store),
+    application: application ? toClient(application) : null,
+    stats: { visits30: perStore[storeId] ?? 0, liveCoupons },
+  };
 }
 
 /**
@@ -292,7 +326,10 @@ const FILTERS = {
 };
 
 async function storeBriefs(storeIds) {
-  const stores = await Store.find({ _id: { $in: storeIds } }, { name: 1, websiteUrl: 1, hue: 1, approval: 1, listing: 1, verified: 1, disabled: 1 }).lean();
+  const stores = await Store.find(
+    { _id: { $in: storeIds } },
+    { name: 1, websiteUrl: 1, hue: 1, categoryId: 1, ownerId: 1, approval: 1, listing: 1, verified: 1, disabled: 1 },
+  ).lean();
   return Object.fromEntries(stores.map((s) => [s._id, toClient(s)]));
 }
 
@@ -313,9 +350,17 @@ async function getOwnApplication(user, appId) {
 
 /** Can this application be corrected and sent again? (new stores only, latest one, needs changes or rejected) */
 async function resubmitState(app) {
-  const newer = await Application.exists({ storeId: app.storeId, ownerId: app.ownerId, _id: { $ne: app._id }, submittedAt: { $gt: app.submittedAt } });
+  const newer = await Application.findOne(
+    { storeId: app.storeId, ownerId: app.ownerId, _id: { $ne: app._id }, submittedAt: { $gt: app.submittedAt } },
+    { ref: 1 },
+  )
+    .sort({ submittedAt: -1 })
+    .lean();
   const storeExists = await Store.exists({ _id: app.storeId });
-  return { newerApplication: Boolean(newer), canResubmit: app.type === "new" && Boolean(storeExists) && !newer && ["needs_changes", "rejected"].includes(app.status) };
+  return {
+    newerApplication: newer ? { id: newer._id, ref: newer.ref } : null,
+    canResubmit: app.type === "new" && Boolean(storeExists) && !newer && ["needs_changes", "rejected"].includes(app.status),
+  };
 }
 
 /** GET /portal/applications/:id */

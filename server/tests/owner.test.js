@@ -116,7 +116,15 @@ describe("GET /api/portal/dashboard", () => {
     assert.equal(res.body.needsChanges[0].ref, "APP-1038");
     assert.equal(res.body.unreadTickets[0].ref, "SUP-2201");
     assert.ok(res.body.summary.visits30 > 0);
+    assert.equal(res.body.stores.find((s) => s.id === "urban-nest").visits30, res.body.summary.visits30);
+    const one = await faisal.get("/api/portal/stores/urban-nest").expect(200);
+    assert.deepEqual(one.body.stats, { visits30: res.body.summary.visits30, liveCoupons: 1 });
     assert.equal(res.body.stores.find((s) => s.id === "urban-nest").rating.count > 0, true);
+  });
+
+  test("badges count the items that need the owner's attention", async () => {
+    const res = await faisal.get("/api/portal/badges").expect(200);
+    assert.deepEqual(res.body, { needsChanges: 1, unreadTickets: 1 });
   });
 });
 
@@ -342,6 +350,7 @@ describe("applications (FR13)", () => {
     // The old one can no longer be resubmitted.
     const old = await faisal.get("/api/portal/applications/a-1031").expect(200);
     assert.equal(old.body.canResubmit, false);
+    assert.deepEqual(old.body.newerApplication, { id: res.body.application.id, ref: res.body.application.ref });
     expectError(
       await faisal.post("/api/portal/applications/a-1031/resubmit").send({ store: details, evidence: { method: "email", emailVerified: "faisal@duneshop.co" } }),
       409,
@@ -457,6 +466,7 @@ describe("GET /api/portal/analytics", () => {
     assert.equal(res.body.series[6].date, today());
     assert.equal(res.body.total, res.body.series.reduce((s, p) => s + p.value, 0));
     assert.ok(res.body.coupons.some((c) => c.code === "NEST15"));
+    assert.equal(res.body.visitsByStore["urban-nest"], res.body.total);
     expectError(await faisal.get("/api/portal/analytics?days=10"), 400, "VALIDATION_ERROR");
     expectError(await faisal.get("/api/portal/analytics?storeId=nest-kids"), 404, "STORE_NOT_FOUND");
   });

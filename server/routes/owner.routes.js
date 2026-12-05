@@ -4,6 +4,7 @@
  * and every service checks that the record belongs to that owner (404 otherwise).
  *
  *   GET    /portal/dashboard                         Store Portal home
+ *   GET    /portal/badges                            counters for the portal tabs
  *   GET    /portal/stores                            my listings (?approved=1)
  *   POST   /portal/stores                            submit a new store (FR10)
  *   GET    /portal/stores/:id                        one listing + latest application
@@ -51,6 +52,7 @@ router.get("/evidence/:id", requireRole("owner", "admin"), validate({ params: v.
 router.use("/portal", requireRole("owner"));
 
 router.get("/portal/dashboard", owner.dashboard);
+router.get("/portal/badges", owner.badges);
 
 router.get("/portal/stores", owner.listStores);
 router.post("/portal/stores", validate({ body: v.newStoreBody }), owner.submitStore);
