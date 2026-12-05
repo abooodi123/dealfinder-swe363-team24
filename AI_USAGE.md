@@ -55,7 +55,7 @@ database needs no password; Atlas credentials stay in `.env` and in the hosting 
 
 | Tool | How it was used | Files affected |
 |---|---|---|
-| Claude Code (Anthropic, Claude Opus 5.5 model) | Read the team work division, CONTRIBUTING.md, Member 1's server foundation and my Milestone 4 owner pages; generated the owner API (FR10–FR16): validation rules, store submission and claims, profile editing and listing status, application tracking / resubmission / withdrawal, ownership-evidence uploads in GridFS with a real DNS TXT check, coupons, review replies and reports, owner analytics and support tickets, with ownership checks on every route; wrote the API tests (normal and error cases); connected the owner pages to the API through a typed client; tested the pages in a browser (desktop and 375 px mobile) and fixed the issues found; drafted the README API reference and this entry. | `server/routes/owner.routes.js`, `server/routes/index.js` (one line), `server/controllers/owner.controller.js`, `server/services/ownerCommon.service.js`, `server/services/ownerStores.service.js`, `server/services/ownerTools.service.js`, `server/services/evidence.service.js`, `server/validators/owner.validators.js`, `server/tests/owner.test.js`, `src/lib/ownerApi.ts`, `src/lib/types.ts` (one optional field), `src/pages/owner.tsx`, `src/pages/ownerParts.tsx`, `src/pages/ownerTools.tsx`, `README.md`, `AI_USAGE.md` |
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Used only for these tasks (roughly 40% of my assigned work): checked my database setup and that it was working, suggested which tables (collections) could be missing, pointed out possible security risks and helped me connect the database; wrote API tests for normal and error cases, run against a local test database; connected the existing owner pages to the API; revised the routes and APIs; tested the owner pages, the UI and the main flows of the shop in a browser (desktop and phone width) and fixed the problems found; drafted the README API reference and the live-site test checklist, and helped update the README. I reviewed, tested and can explain all of it. | `server/tests/owner.test.js`, `src/lib/ownerApi.ts`, `src/pages/owner.tsx`, `src/pages/ownerParts.tsx`, `src/pages/ownerTools.tsx`, `README.md`, `AI_USAGE.md` |
 
 ### Member 4 – Mahdi Al Hashem (Administrator portal)
 
@@ -86,9 +86,11 @@ they were entered only in the git-ignored `.env.production.local` file and in Ve
 |---|---|---|
 | Claude (Anthropic, Claude Opus 5.5 model) | Read the Milestone 6 brief and the team work division; wrote `scripts/check-live-accounts.mjs`, a live check of login, session cookie and expiry, `/api/me`, favorites, reviews and the rating count, role restrictions, reset links and logout (tested against a small fake API, because the AI workspace cannot reach the live site); wrote the README notes on demo accounts, the live check, the requirements test checklist (FR01, FR06, FR07, FR09 and the shopper side of FR22, desktop and phone), login security settings and known issues with fixes; drafted this entry. The member reviewed the changes before they were committed; the AI could not reach the live site, so the member carries out the live check and the requirements tests there. No production secret was shared. | `scripts/check-live-accounts.mjs`, `README.md`, `AI_USAGE.md` |
 
-### Member 3 – Turki Andous
+### Member 3 – Turki Andous (Owner workflows on the live site and usage video)
 
-_To be completed by Member 3._
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Wrote a list of things to show in the usage video and the narration script; recorded the app footage for the video from the live site (nothing was submitted or saved); edited the video and synced it with the narration I recorded in my own voice. I reviewed the video and can explain all of it. | Usage video (submitted on Blackboard, not in the repository), `AI_USAGE.md`, `docs/ai-declarations/` |
 
 ### Member 4 – Mahdi Al Hashem
 
