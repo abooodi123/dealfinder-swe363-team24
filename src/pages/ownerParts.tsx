@@ -19,7 +19,6 @@ import {
   Clock,
   FileText,
   Globe,
-  Mail,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -27,25 +26,45 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import type { AppData, Application, OwnershipEvidence, Store } from "../lib/types";
-import { getData, nextNumber, update, useData } from "../lib/store";
-import { getCategory, isPublicStore } from "../lib/selectors";
+import type { Application, OwnershipEvidence } from "../lib/types";
+import { ApiError } from "../lib/api";
+import { useStoreDetails } from "../lib/publicApi";
+import {
+  checkDns as checkDnsRecord,
+  errorMessage,
+  evidenceUrl,
+  fieldErrorsOf,
+  resubmitApplication,
+  setFeedbackDone,
+  submitClaim,
+  submitStore,
+  uploadEvidence,
+  useApplication,
+  useApplications,
+  useDnsToken,
+  withdrawApplication,
+  type EvidenceInput,
+  type OwnerStore,
+  type StoreBrief,
+} from "../lib/ownerApi";
 import { cn, formatDate, hostname, isValidEmail, plural, timeAgo } from "../lib/format";
 import { useDocumentTitle } from "../lib/hooks";
-import { Alert, Badge, Button, Card, Checkbox, Container, EmptyState, Field, Input, Modal, Segmented, Select, TextArea, useToast } from "../ui/kit";
+import { Alert, Badge, Button, Card, Checkbox, Container, EmptyState, Field, Input, Modal, Segmented, Select, Spinner, TextArea, useToast } from "../ui/kit";
 import { StoreLogo } from "../ui/shared";
 import {
   ApprovalBadge,
+  LoadError,
   NotYoursState,
   PortalPage,
+  PortalSkeleton,
   StoreDetailsFields,
   emptyStoreDetails,
-  fakeRequest,
-  findDuplicate,
-  notifyAdmins,
-  ownerApplications,
+  isPublicStore,
   parseKeywords,
+  storeErrorsOf,
+  storeInput,
   storeToValues,
+  useCategoryNames,
   useOwner,
   validateStoreDetails,
   type StoreDetailsErrors,
@@ -56,7 +75,8 @@ import {
 /* Ownership evidence (multi-step verification)                         */
 /* ==================================================================== */
 
-const MAX_FILE = 5 * 1024 * 1024;
+/** The server accepts certificates up to 4 MB (the hosting limit for one request is 4.5 MB). */
+const MAX_FILE = 4 * 1024 * 1024;
 const FILE_TYPES = [".pdf", ".png", ".jpg", ".jpeg"];
 
 export const emptyEvidence = (): OwnershipEvidence => ({
@@ -71,14 +91,21 @@ export const emptyEvidence = (): OwnershipEvidence => ({
 
 type EvidenceErrors = Partial<Record<"regNumber" | "file" | "email" | "dns" | "notes", string>>;
 
+/** True when the email address is on the store's domain (or a subdomain of it). */
+const onDomain = (email: string, host: string) => {
+  const domain = email.trim().toLowerCase().split("@")[1] ?? "";
+  return !!host && (domain === host || domain.endsWith(`.${host}`));
+};
+
 /** Each method needs its own proof: registration number + document, a business email, or a DNS record. */
-export function validateEvidence(ev: OwnershipEvidence): EvidenceErrors {
+export function validateEvidence(ev: OwnershipEvidence, host: string): EvidenceErrors {
   const e: EvidenceErrors = {};
   if (ev.method === "registration") {
     if (!/^\d{10}$/.test(ev.regNumber.trim())) e.regNumber = "The commercial registration number has exactly 10 digits.";
-    if (!ev.fileName) e.file = "Upload the registration certificate (PDF, PNG or JPG, up to 5 MB).";
+    if (!ev.fileId) e.file = "Upload the registration certificate (PDF, PNG or JPG, up to 4 MB).";
   } else if (ev.method === "email") {
-    if (!ev.emailVerified) e.email = "Verify an email address on your store’s domain first.";
+    if (!isValidEmail(ev.emailVerified)) e.email = "Enter an email address on your store’s domain.";
+    else if (!onDomain(ev.emailVerified, host)) e.email = `Use an address ending in @${host || "your-store-domain"}, so we know you control the website.`;
   } else if (!ev.dnsVerified) {
     e.dns = "Add the TXT record and press Check DNS.";
   }
@@ -86,13 +113,31 @@ export function validateEvidence(ev: OwnershipEvidence): EvidenceErrors {
   return e;
 }
 
+/** Evidence as the API expects it (the file was uploaded before and is referenced by its id). */
+export const evidenceInput = (ev: OwnershipEvidence): EvidenceInput => ({
+  method: ev.method,
+  ...(ev.method === "registration" && { regNumber: ev.regNumber.trim(), fileId: ev.fileId }),
+  ...(ev.method === "email" && { emailVerified: ev.emailVerified.trim().toLowerCase() }),
+  notes: ev.notes.trim(),
+});
+
+/** Evidence field errors from a server error ("evidence.fileId" -> file, ...). */
+function evidenceErrorsOf(err: unknown): EvidenceErrors {
+  const f = fieldErrorsOf(err, "evidence.");
+  const out: EvidenceErrors = {};
+  if (f.regNumber) out.regNumber = f.regNumber;
+  if (f.fileId) out.file = f.fileId;
+  if (f.emailVerified) out.email = f.emailVerified;
+  if (f.dns) out.dns = f.dns;
+  if (f.notes) out.notes = f.notes;
+  return out;
+}
+
 const methodLabel: Record<OwnershipEvidence["method"], string> = {
   registration: "Commercial registration",
   email: "Business email",
   dns: "DNS record",
 };
-
-const dnsToken = (host: string) => `dealfinder-verify=${(host || "store").replace(/[^a-z0-9]/gi, "").slice(0, 10).toLowerCase()}-${host.length * 7 + 1031}`;
 
 /** The proof-of-ownership step. `host` is the store's website, used for the email and DNS checks. */
 export function EvidenceFields({
@@ -107,52 +152,44 @@ export function EvidenceFields({
   host: string;
 }) {
   const toast = useToast();
-  const [email, setEmail] = useState(value.emailVerified);
-  const [emailError, setEmailError] = useState<string | null>(null);
-  const [sentCode, setSentCode] = useState<string | null>(null);
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState<"send" | "verify" | "dns" | null>(null);
+  const [busy, setBusy] = useState<"upload" | "dns" | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
-
-  const sendCode = async () => {
-    const domain = email.split("@")[1]?.toLowerCase() ?? "";
-    if (!isValidEmail(email)) return setEmailError("Enter a valid email address.");
-    if (!host || !(domain === host || domain.endsWith(`.${host}`))) return setEmailError(`Use an address ending in @${host || "your-store-domain"}, so we know you control the website.`);
-    setEmailError(null);
-    setBusy("send");
-    await fakeRequest(700);
-    const generated = String(Math.floor(100000 + Math.random() * 900000));
-    setSentCode(generated);
-    setBusy(null);
-    // Prototype only: there is no mail server, so the code is shown in a toast.
-    toast({ tone: "brand", title: `Code sent to ${email}`, description: `Prototype: your code is ${generated}`, duration: 12000 });
-  };
-
-  const verifyCode = async () => {
-    setBusy("verify");
-    await fakeRequest(500);
-    setBusy(null);
-    if (code.trim() !== sentCode) return setEmailError("That code is not correct. Check the email and try again.");
-    setEmailError(null);
-    onChange({ emailVerified: email.trim().toLowerCase() });
-    toast({ title: "Email verified" });
-  };
+  const [dnsError, setDnsError] = useState<string | null>(null);
+  const token = useDnsToken(value.method === "dns" && host ? `https://${host}` : null);
 
   const checkDns = async () => {
     setBusy("dns");
-    await fakeRequest(1200);
-    setBusy(null);
-    onChange({ dnsVerified: true });
-    toast({ title: "DNS record found", description: `${host} is verified.` });
+    setDnsError(null);
+    try {
+      const result = await checkDnsRecord(`https://${host}`);
+      if (result.verified) {
+        onChange({ dnsVerified: true });
+        toast({ title: "DNS record found", description: `${host} is verified.` });
+      } else {
+        setDnsError("We could not find the TXT record yet. DNS changes can take up to an hour; try again later.");
+      }
+    } catch (err) {
+      setDnsError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const onFile = (file: File | undefined) => {
+  const onFile = async (file: File | undefined) => {
     if (!file) return;
     const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
     if (!FILE_TYPES.includes(ext)) return setFileError("Only PDF, PNG or JPG files are accepted.");
-    if (file.size > MAX_FILE) return setFileError("The file is larger than 5 MB. Please upload a smaller copy.");
+    if (file.size > MAX_FILE) return setFileError("The file is larger than 4 MB. Please upload a smaller copy.");
     setFileError(null);
-    onChange({ fileName: file.name, fileSize: file.size });
+    setBusy("upload");
+    try {
+      const uploaded = await uploadEvidence(file);
+      onChange({ fileId: uploaded.id, fileName: uploaded.fileName, fileSize: uploaded.fileSize });
+    } catch (err) {
+      setFileError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -184,13 +221,18 @@ export function EvidenceFields({
               invalid={!!errors.regNumber}
             />
           </Field>
-          <Field label="Registration certificate" htmlFor="ev-file" required error={fileError ?? errors.file} hint="PDF, PNG or JPG, up to 5 MB.">
-            {value.fileName ? (
+          <Field label="Registration certificate" htmlFor="ev-file" required error={fileError ?? errors.file} hint="PDF, PNG or JPG, up to 4 MB. Only you and DealFinder administrators can open it.">
+            {busy === "upload" ? (
+              <div className="flex h-11 items-center justify-center gap-2 rounded-xl border border-line bg-surface-2 text-sm text-muted" role="status">
+                <Spinner className="size-4" />
+                Uploading…
+              </div>
+            ) : value.fileId && value.fileName ? (
               <div className="flex h-11 items-center gap-2 rounded-xl border border-ok/40 bg-ok-soft px-3 text-sm">
                 <FileText className="size-4 shrink-0 text-ok" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium">{value.fileName}</span>
                 <span className="text-xs text-subtle">{(value.fileSize / 1024 / 1024).toFixed(1)} MB</span>
-                <button type="button" className="text-xs font-semibold text-bad hover:underline" onClick={() => onChange({ fileName: "", fileSize: 0 })}>
+                <button type="button" className="text-xs font-semibold text-bad hover:underline" onClick={() => onChange({ fileId: undefined, fileName: "", fileSize: 0 })}>
                   Remove
                 </button>
               </div>
@@ -213,49 +255,23 @@ export function EvidenceFields({
 
       {value.method === "email" && (
         <div className="space-y-4">
-          {value.emailVerified ? (
-            <Alert tone="ok" title="Email verified">
-              {value.emailVerified}{" "}
-              <button
-                type="button"
-                className="ml-1 font-semibold underline"
-                onClick={() => {
-                  onChange({ emailVerified: "" });
-                  setSentCode(null);
-                  setCode("");
-                }}
-              >
-                Use another address
-              </button>
-            </Alert>
-          ) : (
-            <>
-              <Field
-                label="Email on your store’s domain"
-                htmlFor="ev-email"
-                required
-                error={emailError ?? errors.email}
-                hint={`We send a 6-digit code to an address like info@${host || "your-store-domain"}.`}
-              >
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input id="ev-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} invalid={!!(emailError ?? errors.email)} placeholder={`info@${host || "mystore.sa"}`} />
-                  <Button onClick={sendCode} loading={busy === "send"} icon={<Mail className="size-4" />} className="shrink-0">
-                    {sentCode ? "Send again" : "Send code"}
-                  </Button>
-                </div>
-              </Field>
-              {sentCode && (
-                <Field label="Verification code" htmlFor="ev-code" required>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Input id="ev-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="6 digits" />
-                    <Button variant="primary" onClick={verifyCode} loading={busy === "verify"} disabled={code.length !== 6} className="shrink-0">
-                      Verify
-                    </Button>
-                  </div>
-                </Field>
-              )}
-            </>
-          )}
+          <Field
+            label="Email on your store’s domain"
+            htmlFor="ev-email"
+            required
+            error={errors.email}
+            hint={`An address like info@${host || "your-store-domain"}. An administrator sends a confirmation to it during the review.`}
+          >
+            <Input
+              id="ev-email"
+              type="email"
+              value={value.emailVerified}
+              onChange={(e) => onChange({ emailVerified: e.target.value })}
+              invalid={!!errors.email}
+              placeholder={`info@${host || "mystore.sa"}`}
+              autoComplete="email"
+            />
+          </Field>
         </div>
       )}
 
@@ -272,7 +288,7 @@ export function EvidenceFields({
               <span className="text-subtle">Host:</span> @
             </p>
             <p className="whitespace-nowrap">
-              <span className="text-subtle">Value:</span> {dnsToken(host)}
+              <span className="text-subtle">Value:</span> {token.data?.value ?? (token.error ? "Could not load the value" : "Loading…")}
             </p>
           </div>
           {value.dnsVerified ? (
@@ -284,9 +300,9 @@ export function EvidenceFields({
               <Button onClick={checkDns} loading={busy === "dns"} icon={<Globe className="size-4" />} disabled={!host}>
                 Check DNS
               </Button>
-              {errors.dns && (
+              {(dnsError ?? errors.dns) && (
                 <p role="alert" className="text-sm text-bad">
-                  {errors.dns}
+                  {dnsError ?? errors.dns}
                 </p>
               )}
             </>
@@ -319,15 +335,21 @@ function EvidenceSummary({ ev }: { ev: OwnershipEvidence }) {
             <dt className="text-subtle">Document</dt>
             <dd className="mt-0.5 flex items-center gap-1.5">
               <FileText className="size-4 text-muted" aria-hidden />
-              {ev.fileName || "Not uploaded"}
+              {ev.fileId && ev.fileName ? (
+                <a href={evidenceUrl(ev.fileId)} className="font-medium text-brand-text hover:underline">
+                  {ev.fileName}
+                </a>
+              ) : (
+                ev.fileName || "Not uploaded"
+              )}
             </dd>
           </div>
         </>
       )}
       {ev.method === "email" && (
         <div>
-          <dt className="text-subtle">Verified email</dt>
-          <dd className="mt-0.5">{ev.emailVerified || "Not verified"}</dd>
+          <dt className="text-subtle">Business email</dt>
+          <dd className="mt-0.5">{ev.emailVerified || "-"}</dd>
         </div>
       )}
       {ev.method === "dns" && (
@@ -378,20 +400,11 @@ function Stepper({ step }: { step: number }) {
   );
 }
 
-/** Unique, readable store id from the name: "Nest Kids" -> "nest-kids" (or "nest-kids-2"). */
-function storeSlug(data: AppData, name: string): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "store";
-  let id = base;
-  for (let n = 2; data.stores.some((s) => s.id === id); n++) id = `${base}-${n}`;
-  return id;
-}
-
 export const AddStorePage = () => {
   useDocumentTitle("Add a new store");
-  const data = useData();
-  const user = useOwner();
   const toast = useToast();
   const navigate = useNavigate();
+  const categoryNames = useCategoryNames();
   const [step, setStep] = useState(0);
   const [details, setDetails] = useState<StoreDetailsValues>(emptyStoreDetails);
   const [detailErrors, setDetailErrors] = useState<StoreDetailsErrors>({});
@@ -400,10 +413,10 @@ export const AddStorePage = () => {
   const [confirmed, setConfirmed] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Set when the server says the website already belongs to a public listing without an owner.
+  const [claimable, setClaimable] = useState<{ id: string; name: string } | null>(null);
 
   const host = hostname(details.websiteUrl);
-  const duplicate = findDuplicate(data, details).byHost;
-  const claimable = duplicate && duplicate.ownerId === null && isPublicStore(duplicate) ? duplicate : undefined;
 
   const goTo = (n: number) => {
     setStep(n);
@@ -411,13 +424,13 @@ export const AddStorePage = () => {
   };
 
   const nextFromDetails = () => {
-    const errs = validateStoreDetails(data, details);
+    const errs = validateStoreDetails(details);
     setDetailErrors(errs);
     if (Object.keys(errs).length === 0) goTo(1);
   };
 
   const nextFromEvidence = () => {
-    const errs = validateEvidence(evidence);
+    const errs = validateEvidence(evidence, host);
     setEvidenceErrors(errs);
     if (Object.keys(errs).length === 0) goTo(2);
   };
@@ -425,64 +438,33 @@ export const AddStorePage = () => {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!confirmed) return setConfirmError("Please confirm that you own or are authorised to manage this store.");
-    // Re-check in case another listing was added while the form was open.
-    const errs = validateStoreDetails(getData(), details);
-    if (Object.keys(errs).length) {
-      setDetailErrors(errs);
-      goTo(0);
-      return;
-    }
     setSubmitting(true);
-    await fakeRequest(900);
-    const num = nextNumber();
-    const now = Date.now();
-    const storeId = storeSlug(getData(), details.name);
-    const appId = `a-${num}`;
-    update((d) => {
-      const store: Store = {
-        id: storeId,
-        name: details.name.trim(),
-        description: details.description.trim(),
-        categoryId: details.categoryId,
-        priceLevel: details.priceLevel,
-        websiteUrl: details.websiteUrl.trim(),
-        keywords: parseKeywords(details.keywords),
-        ownerId: user.id,
-        hue: Math.floor(Math.random() * 360),
-        approval: "pending",
-        listing: "active",
-        verified: false,
-        disabled: false,
-        baseRating: 0,
-        baseCount: 0,
-        createdAt: now,
-        addedBy: "owner",
-        brokenReports: 0,
-        contactEmail: details.contactEmail.trim() || undefined,
-      };
-      d.stores.push(store);
-      d.applications.push({
-        id: appId,
-        ref: `APP-${num}`,
-        type: "new",
-        storeId,
-        ownerId: user.id,
-        status: "pending",
-        evidence,
-        createdAt: now,
-        submittedAt: now,
-        updatedAt: now,
-        feedback: [],
-        history: [{ at: now, actor: user.name, text: "Submitted for review" }],
-      });
-      notifyAdmins(d, "New store submitted", `${store.name} · APP-${num}`, "/admin/queue");
-    });
-    setSubmitting(false);
-    toast({ title: "Store submitted for review", description: `APP-${num} · We usually reply within one working day.` });
-    navigate(`/portal/applications/${appId}`);
+    try {
+      const { application } = await submitStore(storeInput(details), evidenceInput(evidence));
+      toast({ title: "Store submitted for review", description: `${application.ref} · We usually reply within one working day.` });
+      navigate(`/portal/applications/${application.id}`);
+    } catch (err) {
+      setSubmitting(false);
+      const dErr = storeErrorsOf(err, "store.");
+      const eErr = evidenceErrorsOf(err);
+      if (err instanceof ApiError && err.code === "DUPLICATE_STORE" && Array.isArray(err.details)) {
+        const details = err.details as Array<{ field: string; message: string; storeId?: string; claimable?: boolean }>;
+        Object.assign(dErr, storeErrorsOf(err));
+        const host = details.find((d) => d.field === "websiteUrl" && d.claimable && d.storeId);
+        setClaimable(host?.storeId ? { id: host.storeId, name: host.message.match(/"(.+?)"/)?.[1] ?? "This store" } : null);
+      }
+      if (Object.keys(dErr).length) {
+        setDetailErrors(dErr);
+        goTo(0);
+      } else if (Object.keys(eErr).length) {
+        setEvidenceErrors(eErr);
+        goTo(1);
+      }
+      toast({ tone: "bad", title: "Not submitted", description: errorMessage(err) });
+    }
   };
 
-  const category = getCategory(data, details.categoryId);
+  const category = { name: categoryNames[details.categoryId] };
 
   return (
     <PortalPage
@@ -640,11 +622,12 @@ const PHONE_RE = /^\+?[\d\s-]{9,16}$/;
 
 export const ClaimStorePage = () => {
   const { storeId } = useParams();
-  const data = useData();
   const user = useOwner();
   const toast = useToast();
   const navigate = useNavigate();
-  const store = data.stores.find((s) => s.id === storeId);
+  const details = useStoreDetails(storeId);
+  const apps = useApplications("all");
+  const store = details.data?.store;
   useDocumentTitle(store ? `Claim ${store.name}` : "Claim a listing");
 
   const [phone, setPhone] = useState(user.phone ?? "");
@@ -654,7 +637,21 @@ export const ClaimStorePage = () => {
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  if (!store || store.approval !== "approved" || store.disabled) {
+  if ((details.loading && !details.data) || (apps.loading && !apps.data)) {
+    return (
+      <PortalPage title="Claim a listing">
+        <PortalSkeleton />
+      </PortalPage>
+    );
+  }
+  if (details.error && details.error.status !== 404) {
+    return (
+      <PortalPage title="Claim a listing">
+        <LoadError error={details.error} reload={details.reload} what="this listing" />
+      </PortalPage>
+    );
+  }
+  if (!store || !isPublicStore(store)) {
     return (
       <Container className="py-16">
         <EmptyState icon={<XCircle />} title="This listing cannot be claimed" action={<Button to="/explore" variant="primary">Find another store</Button>}>
@@ -664,7 +661,7 @@ export const ClaimStorePage = () => {
     );
   }
 
-  const myClaims = data.applications.filter((a) => a.type === "claim" && a.storeId === store.id && a.ownerId === user.id);
+  const myClaims = (apps.data?.items ?? []).filter((a) => a.type === "claim" && a.storeId === store.id);
   const pendingClaim = myClaims.find((a) => a.status === "pending" || a.status === "needs_changes");
 
   let blocked: ReactNode = null;
@@ -707,40 +704,24 @@ export const ClaimStorePage = () => {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const errs: typeof errors = { ...validateEvidence(evidence) };
+    const errs: typeof errors = { ...validateEvidence(evidence, hostname(store.websiteUrl)) };
     if (!PHONE_RE.test(phone.trim())) errs.phone = "Enter a phone number we can call, e.g. +966 50 123 4567.";
     if (!position) errs.position = "Choose your role at the store.";
     if (!confirmed) errs.confirm = "Please confirm that you are authorised to manage this store.";
     setErrors(errs);
     if (Object.keys(errs).length) return;
     setSubmitting(true);
-    await fakeRequest(900);
-    const num = nextNumber();
-    const now = Date.now();
-    const appId = `a-${num}`;
-    update((d) => {
-      const notes = [`Role: ${position}`, `Phone: ${phone.trim()}`, evidence.notes].filter(Boolean).join("\n");
-      d.applications.push({
-        id: appId,
-        ref: `APP-${num}`,
-        type: "claim",
-        storeId: store.id,
-        ownerId: user.id,
-        status: "pending",
-        evidence: { ...evidence, notes },
-        createdAt: now,
-        submittedAt: now,
-        updatedAt: now,
-        feedback: [],
-        history: [{ at: now, actor: user.name, text: "Claim submitted" }],
-      });
-      const u = d.users.find((x) => x.id === user.id);
-      if (u && !u.phone) u.phone = phone.trim();
-      notifyAdmins(d, "New listing claim", `${store.name} · APP-${num}`, "/admin/queue");
-    });
-    setSubmitting(false);
-    toast({ title: "Claim sent", description: `APP-${num} · We will tell you when it is reviewed.` });
-    navigate(`/portal/applications/${appId}`);
+    try {
+      const { application } = await submitClaim({ storeId: store.id, phone: phone.trim(), position, evidence: evidenceInput(evidence) });
+      toast({ title: "Claim sent", description: `${application.ref} · We will tell you when it is reviewed.` });
+      navigate(`/portal/applications/${application.id}`);
+    } catch (err) {
+      setSubmitting(false);
+      const f = fieldErrorsOf(err);
+      setErrors({ ...evidenceErrorsOf(err), ...(f.phone && { phone: f.phone }), ...(f.position && { position: f.position }) });
+      if (err instanceof ApiError && (err.code === "CLAIM_PENDING" || err.code === "ALREADY_CLAIMED" || err.code === "ALREADY_OWNER")) apps.reload();
+      toast({ tone: "bad", title: "Claim not sent", description: errorMessage(err) });
+    }
   };
 
   return (
@@ -813,15 +794,13 @@ const FILTERS: Array<{ value: AppFilter; label: string; match: (a: Application) 
   { value: "closed", label: "Rejected / withdrawn", match: (a) => a.status === "rejected" || a.status === "withdrawn" },
 ];
 
-const storeNameOf = (data: AppData, a: Application) => data.stores.find((s) => s.id === a.storeId)?.name ?? "Withdrawn store";
 
 export const ApplicationsPage = () => {
   useDocumentTitle("My applications");
-  const data = useData();
-  const user = useOwner();
+  const { data, error, loading, reload } = useApplications("all");
   const [params, setParams] = useSearchParams();
   const filter = (FILTERS.find((f) => f.value === params.get("status"))?.value ?? "all") as AppFilter;
-  const apps = ownerApplications(data, user.id);
+  const apps = data?.items ?? [];
   const shown = apps.filter(FILTERS.find((f) => f.value === filter)!.match);
 
   return (
@@ -834,7 +813,11 @@ export const ApplicationsPage = () => {
         </Button>
       }
     >
-      {apps.length === 0 ? (
+      {error && !data ? (
+        <LoadError error={error} reload={reload} what="your applications" />
+      ) : loading && !data ? (
+        <PortalSkeleton />
+      ) : apps.length === 0 ? (
         <EmptyState icon={<ClipboardList />} title="No applications yet" action={<Button to="/portal/stores/new" variant="primary">Add a store</Button>}>
           When you add a store or claim a listing, you can follow its review here.
         </EmptyState>
@@ -866,7 +849,7 @@ export const ApplicationsPage = () => {
           ) : (
             <ul className="mt-6 grid gap-3 lg:grid-cols-2">
               {shown.map((a) => {
-                const store = data.stores.find((s) => s.id === a.storeId);
+                const store = a.store;
                 const open = a.feedback.filter((f) => !f.done).length;
                 return (
                   <li key={a.id}>
@@ -874,7 +857,7 @@ export const ApplicationsPage = () => {
                       <div className="flex items-start gap-3">
                         {store ? <StoreLogo store={store} size="sm" /> : <span className="size-9 rounded-lg bg-surface-3" aria-hidden />}
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold">{storeNameOf(data, a)}</p>
+                          <p className="truncate font-semibold">{store?.name ?? "Withdrawn store"}</p>
                           <p className="text-xs text-subtle">
                             {a.ref} · {a.type === "claim" ? "Listing claim" : "New store"} · sent {formatDate(a.submittedAt)}
                           </p>
@@ -949,52 +932,82 @@ function StatusTimeline({ app }: { app: Application }) {
 
 export const ApplicationDetailPage = () => {
   const { appId } = useParams();
-  const data = useData();
-  const user = useOwner();
-  const app = data.applications.find((a) => a.id === appId && a.ownerId === user.id);
-  useDocumentTitle(app ? `Application ${app.ref}` : "Application");
-  if (!app) return <NotYoursState what="Application" back="/portal/applications" backLabel="Back to my applications" />;
-  return <ApplicationDetail key={app.id} app={app} />;
+  const { data, error, loading, reload } = useApplication(appId);
+  useDocumentTitle(data ? `Application ${data.application.ref}` : "Application");
+  if (error?.status === 404) return <NotYoursState what="Application" back="/portal/applications" backLabel="Back to my applications" />;
+  if (error && !data) {
+    return (
+      <PortalPage title="Application">
+        <LoadError error={error} reload={reload} what="this application" />
+      </PortalPage>
+    );
+  }
+  if (loading && !data) {
+    return (
+      <PortalPage title="Application">
+        <PortalSkeleton />
+      </PortalPage>
+    );
+  }
+  if (!data) return null;
+  return (
+    <ApplicationDetail
+      key={data.application.id}
+      app={data.application}
+      store={data.store}
+      canResubmit={data.canResubmit}
+      newer={data.newerApplication}
+      reload={reload}
+    />
+  );
 };
 
-function ApplicationDetail({ app }: { app: Application }) {
-  const data = useData();
-  const user = useOwner();
+function ApplicationDetail({
+  app,
+  store,
+  canResubmit,
+  newer,
+  reload,
+}: {
+  app: Application;
+  store: (OwnerStore | StoreBrief) | null;
+  canResubmit: boolean;
+  newer: { id: string; ref: string } | null;
+  reload: () => void;
+}) {
   const toast = useToast();
   const navigate = useNavigate();
-  const store = data.stores.find((s) => s.id === app.storeId);
+  const categoryNames = useCategoryNames();
   const [editing, setEditing] = useState(false);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
 
   const isNew = app.type === "new";
   const openFeedback = app.feedback.filter((f) => !f.done).length;
-  // A newer application for the same store replaces this one (e.g. after a rejected resubmission).
-  const newer = data.applications.find((a) => a.storeId === app.storeId && a.ownerId === app.ownerId && a.id !== app.id && a.submittedAt > app.submittedAt);
-  const canResubmit = isNew && !!store && !newer && (app.status === "needs_changes" || app.status === "rejected");
+  // Full store details exist only for the owner's own stores (not for a store they are claiming).
+  const ownStore = store && "description" in store ? (store as OwnerStore) : null;
 
-  const toggleFeedback = (id: string) =>
-    update((d) => {
-      const f = d.applications.find((a) => a.id === app.id)?.feedback.find((x) => x.id === id);
-      if (f) f.done = !f.done;
-    });
+  const toggleFeedback = async (id: string, done: boolean) => {
+    try {
+      await setFeedbackDone(app.id, id, done);
+      reload();
+    } catch (err) {
+      toast({ tone: "bad", title: "Not saved", description: errorMessage(err) });
+    }
+  };
 
   const withdraw = async () => {
     setWithdrawing(true);
-    await fakeRequest(500);
-    update((d) => {
-      const a = d.applications.find((x) => x.id === app.id);
-      if (!a) return;
-      a.status = "withdrawn";
-      a.updatedAt = Date.now();
-      a.decidedAt = Date.now();
-      a.history.push({ at: Date.now(), actor: user.name, text: "Withdrawn by the owner" });
-      // A new store that was never approved is removed with its application.
-      if (a.type === "new") d.stores = d.stores.filter((s) => !(s.id === a.storeId && s.approval !== "approved"));
-    });
-    setWithdrawing(false);
-    setConfirmWithdraw(false);
-    toast({ title: `${app.ref} withdrawn` });
+    try {
+      await withdrawApplication(app.id);
+      setConfirmWithdraw(false);
+      toast({ title: `${app.ref} withdrawn` });
+      reload();
+    } catch (err) {
+      toast({ tone: "bad", title: "Not withdrawn", description: errorMessage(err) });
+    } finally {
+      setWithdrawing(false);
+    }
   };
 
   return (
@@ -1066,7 +1079,7 @@ function ApplicationDetail({ app }: { app: Application }) {
                   <li key={f.id} className={cn("rounded-xl border p-4", f.done ? "border-ok/40 bg-ok-soft/50" : "border-line bg-surface-2")}>
                     <Checkbox
                       checked={f.done}
-                      onChange={() => app.status === "needs_changes" && toggleFeedback(f.id)}
+                      onChange={() => app.status === "needs_changes" && toggleFeedback(f.id, !f.done)}
                       label={<span className={cn(f.done && "text-muted line-through")}>{f.text}</span>}
                     />
                   </li>
@@ -1075,7 +1088,7 @@ function ApplicationDetail({ app }: { app: Application }) {
             </Card>
           )}
 
-          {canResubmit && store && (
+          {canResubmit && ownStore && (
             <Card as="section" aria-labelledby="resubmit-title" className="p-6">
               <h2 id="resubmit-title" className="text-lg font-semibold">
                 {app.status === "rejected" ? "Submit again" : "Fix and resubmit"}
@@ -1086,7 +1099,17 @@ function ApplicationDetail({ app }: { app: Application }) {
                   : "Update the details below. The same application goes back to the review queue."}
               </p>
               {editing ? (
-                <ResubmitForm app={app} store={store} onDone={(id) => (id === app.id ? setEditing(false) : navigate(`/portal/applications/${id}`))} onCancel={() => setEditing(false)} />
+                <ResubmitForm
+                  app={app}
+                  store={ownStore}
+                  onDone={(id) => {
+                    if (id === app.id) {
+                      setEditing(false);
+                      reload();
+                    } else navigate(`/portal/applications/${id}`);
+                  }}
+                  onCancel={() => setEditing(false)}
+                />
               ) : (
                 <Button
                   className="mt-4"
@@ -1125,7 +1148,7 @@ function ApplicationDetail({ app }: { app: Application }) {
                   <p className="truncate text-xs text-muted">{hostname(store.websiteUrl)}</p>
                 </div>
               </div>
-              <p className="mt-3 text-sm text-muted">{getCategory(data, store.categoryId)?.name}</p>
+              {store.categoryId && <p className="mt-3 text-sm text-muted">{categoryNames[store.categoryId]}</p>}
             </Card>
           )}
           <Card className="p-5">
@@ -1177,21 +1200,20 @@ function ApplicationDetail({ app }: { app: Application }) {
 }
 
 /** Edit the store details and evidence, then send the application back to the queue. */
-function ResubmitForm({ app, store, onDone, onCancel }: { app: Application; store: Store; onDone: (appId: string) => void; onCancel: () => void }) {
-  const data = useData();
-  const user = useOwner();
+function ResubmitForm({ app, store, onDone, onCancel }: { app: Application; store: OwnerStore; onDone: (appId: string) => void; onCancel: () => void }) {
   const toast = useToast();
   const [details, setDetails] = useState<StoreDetailsValues>(() => storeToValues(store));
   const [detailErrors, setDetailErrors] = useState<StoreDetailsErrors>({});
-  const [evidence, setEvidence] = useState<OwnershipEvidence>(() => ({ ...app.evidence }));
+  // A new certificate must be uploaded again only when the old file is missing.
+  const [evidence, setEvidence] = useState<OwnershipEvidence>(() => ({ ...emptyEvidence(), ...app.evidence, dnsVerified: false }));
   const [evidenceErrors, setEvidenceErrors] = useState<EvidenceErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const openFeedback = app.feedback.filter((f) => !f.done).length;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const dErr = validateStoreDetails(data, details, store.id);
-    const eErr = validateEvidence(evidence);
+    const dErr = validateStoreDetails(details);
+    const eErr = validateEvidence(evidence, hostname(details.websiteUrl));
     setDetailErrors(dErr);
     setEvidenceErrors(eErr);
     if (Object.keys(dErr).length || Object.keys(eErr).length) {
@@ -1203,57 +1225,17 @@ function ResubmitForm({ app, store, onDone, onCancel }: { app: Application; stor
       return;
     }
     setSubmitting(true);
-    await fakeRequest(800);
-    const now = Date.now();
-    let targetId = app.id;
-    let ref = app.ref;
-    if (app.status === "rejected") {
-      const num = nextNumber();
-      targetId = `a-${num}`;
-      ref = `APP-${num}`;
+    try {
+      const { application } = await resubmitApplication(app.id, storeInput(details), evidenceInput(evidence));
+      toast({ title: `${application.ref} sent back for review` });
+      onDone(application.id);
+    } catch (err) {
+      setDetailErrors(storeErrorsOf(err, "store."));
+      setEvidenceErrors(evidenceErrorsOf(err));
+      toast({ tone: "bad", title: "Not resubmitted", description: errorMessage(err) });
+    } finally {
+      setSubmitting(false);
     }
-    update((d) => {
-      const s = d.stores.find((x) => x.id === store.id);
-      if (s) {
-        s.name = details.name.trim();
-        s.websiteUrl = details.websiteUrl.trim();
-        s.description = details.description.trim();
-        s.categoryId = details.categoryId;
-        s.priceLevel = details.priceLevel;
-        s.keywords = parseKeywords(details.keywords);
-        s.contactEmail = details.contactEmail.trim() || undefined;
-        s.approval = "pending";
-      }
-      if (app.status === "rejected") {
-        d.applications.push({
-          id: targetId,
-          ref,
-          type: "new",
-          storeId: store.id,
-          ownerId: user.id,
-          status: "pending",
-          evidence,
-          createdAt: now,
-          submittedAt: now,
-          updatedAt: now,
-          feedback: [],
-          history: [{ at: now, actor: user.name, text: `Resubmitted after ${app.ref} was rejected` }],
-        });
-      } else {
-        const a = d.applications.find((x) => x.id === app.id);
-        if (a) {
-          a.status = "pending";
-          a.evidence = evidence;
-          a.submittedAt = now;
-          a.updatedAt = now;
-          a.history.push({ at: now, actor: user.name, text: `Resubmitted with ${plural(a.feedback.length, "change")}` });
-        }
-      }
-      notifyAdmins(d, "Application resubmitted", `${details.name.trim()} · ${ref}`, "/admin/queue");
-    });
-    setSubmitting(false);
-    toast({ title: `${ref} sent back for review` });
-    onDone(targetId);
   };
 
   return (

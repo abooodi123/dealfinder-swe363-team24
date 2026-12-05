@@ -8,8 +8,10 @@
  *   SupportPage     /portal/support              support requests list
  *   NewTicketPage   /portal/support/new          new request form
  *   TicketPage      /portal/support/:ticketId    conversation with administrators
+ *
+ * Data comes from the owner API (src/lib/ownerApi.ts); the server checks every rule again.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   BarChart3,
@@ -28,17 +30,42 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AppData, Coupon, Review, Store, SupportTicket } from "../lib/types";
-import { getData, nextNumber, update, useData } from "../lib/store";
-import { couponValueLabel, isCouponLive, storeRating, visibleReviews } from "../lib/selectors";
+import type { Coupon, SupportTicket } from "../lib/types";
+import { couponValueLabel } from "../lib/selectors";
+import {
+  closeTicket,
+  createCoupon,
+  createTicket,
+  deleteCoupon,
+  deleteReply as deleteReplyRequest,
+  errorMessage,
+  fieldErrorsOf,
+  replyToReview,
+  reportReview,
+  sendTicketMessage,
+  updateCoupon,
+  useAnalytics,
+  useOwnerCoupons,
+  useOwnerReviews,
+  useOwnerStores,
+  useTicket,
+  useTickets,
+  type CouponState,
+  type OwnerCoupon,
+  type OwnerReview,
+  type StoreBrief,
+} from "../lib/ownerApi";
 import { addDaysISO, cn, compactNumber, containsContactDetails, formatDate, formatNumber, plural, timeAgo, todayISO } from "../lib/format";
-import { useDocumentTitle, useSimulatedLoading } from "../lib/hooks";
+import { useDocumentTitle } from "../lib/hooks";
+import type { ApiError } from "../lib/api";
 import { Alert, Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, Segmented, Select, Skeleton, TextArea, useToast } from "../ui/kit";
 import { ReviewItem, StoreLogo, expiryLabel } from "../ui/shared";
-import { NotYoursState, PortalPage, StatTile, approvedOwnedStores, fakeRequest, notifyAdmins, ownedStores, useOwner, visitsInRange } from "./owner";
+import { LoadError, NotYoursState, PortalPage, PortalSkeleton, StatTile } from "./owner";
+
+type StoreOption = Pick<StoreBrief, "id" | "name">;
 
 /** Store picker used by Coupons, Reviews and Analytics. Keeps the choice in the URL (?store=id). */
-function StoreFilter({ stores, value, onChange, allLabel = "All my stores" }: { stores: Store[]; value: string; onChange: (id: string) => void; allLabel?: string }) {
+function StoreFilter({ stores, value, onChange, allLabel = "All my stores" }: { stores: StoreOption[]; value: string; onChange: (id: string) => void; allLabel?: string }) {
   if (stores.length < 2) return null;
   return (
     <div className="w-full sm:w-64">
@@ -58,10 +85,10 @@ function StoreFilter({ stores, value, onChange, allLabel = "All my stores" }: { 
 }
 
 /** Read and write the ?store= filter, ignoring stores the owner does not manage. */
-function useStoreParam(stores: Store[]): [string, (id: string) => void] {
+function useStoreParam(): [string, (id: string) => void] {
   const [params, setParams] = useSearchParams();
-  const raw = params.get("store") ?? "";
-  const value = stores.some((s) => s.id === raw) ? raw : "";
+  // The server answers 404 for a store the owner does not manage; the page then shows all stores.
+  const value = params.get("store") ?? "";
   const set = (id: string) =>
     setParams(
       (p) => {
@@ -73,6 +100,14 @@ function useStoreParam(stores: Store[]): [string, (id: string) => void] {
       { replace: true },
     );
   return [value, set];
+}
+
+/** Loading / error states shared by the store-scoped pages (Coupons, Reviews, Analytics). */
+function ScopeState({ error, reload, onShowAll, what }: { error: ApiError; reload: () => void; onShowAll: () => void; what: string }) {
+  if (error.status === 404) {
+    return <EmptyState icon={<Ticket />} title="Store not found" action={<Button onClick={onShowAll}>Show all my stores</Button>} />;
+  }
+  return <LoadError error={error} reload={reload} what={what} />;
 }
 
 function NoApprovedStores({ what }: { what: string }) {
@@ -98,9 +133,6 @@ function NoApprovedStores({ what }: { what: string }) {
 /* Coupons (W12, FR14)                                                  */
 /* ==================================================================== */
 
-type CouponState = "live" | "paused" | "expired";
-
-const couponState = (c: Coupon): CouponState => (c.expiresAt < todayISO() ? "expired" : c.active ? "live" : "paused");
 
 const COUPON_BADGE: Record<CouponState, { label: string; tone: "ok" | "neutral" | "bad" }> = {
   live: { label: "Live", tone: "ok" },
@@ -121,13 +153,12 @@ interface CouponForm {
 
 type CouponErrors = Partial<Record<keyof CouponForm, string>>;
 
-function validateCoupon(data: AppData, f: CouponForm, editingId?: string): CouponErrors {
+/** Quick checks before sending; the server repeats them and also checks duplicate codes. */
+function validateCoupon(f: CouponForm, editing?: OwnerCoupon): CouponErrors {
   const e: CouponErrors = {};
   if (!f.storeId) e.storeId = "Choose the store.";
   const code = f.code.trim().toUpperCase();
   if (!/^[A-Z0-9]{4,15}$/.test(code)) e.code = "Use 4 to 15 letters or numbers, without spaces.";
-  else if (data.coupons.some((c) => c.id !== editingId && c.storeId === f.storeId && c.code === code && couponState(c) !== "expired"))
-    e.code = `${code} is already used by another coupon of this store.`;
   if (f.title.trim().length < 5) e.title = "Write a short title (at least 5 characters).";
   else if (f.title.trim().length > 60) e.title = "Keep the title under 60 characters.";
   if (f.description.length > 160) e.description = "Keep the conditions under 160 characters.";
@@ -138,50 +169,64 @@ function validateCoupon(data: AppData, f: CouponForm, editingId?: string): Coupo
   else if (f.kind === "fixed" && value > 10000) e.value = "A fixed discount can be at most 10,000 SAR.";
   const today = todayISO();
   if (!f.expiresAt) e.expiresAt = "Choose the last valid day.";
-  else if (f.expiresAt < today && !editingId) e.expiresAt = "The last valid day cannot be in the past.";
+  else if (f.expiresAt < today && f.expiresAt !== editing?.expiresAt) e.expiresAt = "The last valid day cannot be in the past.";
   else if (f.expiresAt > addDaysISO(today, 365)) e.expiresAt = "Coupons can run for at most one year.";
   return e;
 }
 
 export const CouponsPage = () => {
   useDocumentTitle("Coupons");
-  const data = useData();
-  const user = useOwner();
   const toast = useToast();
-  const loading = useSimulatedLoading();
-  const stores = approvedOwnedStores(data, user.id).filter((s) => !s.disabled);
-  const [storeId, setStoreId] = useStoreParam(stores);
+  const [storeId, setStoreId] = useStoreParam();
   const [status, setStatus] = useState<"all" | CouponState>("all");
-  const [editing, setEditing] = useState<Coupon | "new" | null>(null);
-  const [deleting, setDeleting] = useState<Coupon | null>(null);
+  const [editing, setEditing] = useState<OwnerCoupon | "new" | null>(null);
+  const [deleting, setDeleting] = useState<OwnerCoupon | null>(null);
+  const { data, error, loading, reload } = useOwnerCoupons(storeId, "all");
 
-  const ids = new Set(stores.map((s) => s.id));
-  const all = data.coupons.filter((c) => ids.has(c.storeId) && (!storeId || c.storeId === storeId));
-  const shown = all
-    .filter((c) => status === "all" || couponState(c) === status)
-    .sort((a, b) => ["live", "paused", "expired"].indexOf(couponState(a)) - ["live", "paused", "expired"].indexOf(couponState(b)) || a.expiresAt.localeCompare(b.expiresAt));
+  const stores = data?.stores ?? [];
+  const all = data?.items ?? [];
+  const shown = all.filter((c) => status === "all" || c.state === status);
   const storeOf = (id: string) => stores.find((s) => s.id === id);
 
-  const toggleActive = (c: Coupon) => {
-    update((d) => {
-      const x = d.coupons.find((y) => y.id === c.id);
-      if (x) x.active = !x.active;
-    });
-    toast({ title: c.active ? `${c.code} paused` : `${c.code} is live again`, description: c.active ? "Shoppers no longer see it." : "Shoppers can copy it on your store page." });
+  const toggleActive = async (c: OwnerCoupon) => {
+    try {
+      await updateCoupon(c.id, { active: !c.active });
+      reload();
+      toast({ title: c.active ? `${c.code} paused` : `${c.code} is live again`, description: c.active ? "Shoppers no longer see it." : "Shoppers can copy it on your store page." });
+    } catch (err) {
+      toast({ tone: "bad", title: "Not changed", description: errorMessage(err) });
+    }
   };
 
-  const remove = () => {
+  const remove = async () => {
     if (!deleting) return;
     const removed = deleting;
-    update((d) => {
-      d.coupons = d.coupons.filter((c) => c.id !== removed.id);
-      d.featured = d.featured.filter((f) => f.couponId !== removed.id);
-    });
-    setDeleting(null);
-    toast({
-      title: `${removed.code} deleted`,
-      action: { label: "Undo", onClick: () => update((d) => void d.coupons.push(removed)) },
-    });
+    try {
+      await deleteCoupon(removed.id);
+      setDeleting(null);
+      reload();
+      toast({
+        title: `${removed.code} deleted`,
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void createCoupon({
+              storeId: removed.storeId,
+              code: removed.code,
+              title: removed.title,
+              description: removed.description,
+              kind: removed.kind,
+              value: removed.value,
+              expiresAt: removed.expiresAt < todayISO() ? todayISO() : removed.expiresAt,
+              active: removed.active,
+            })
+              .then(reload)
+              .catch((err) => toast({ tone: "bad", title: "Could not undo", description: errorMessage(err) })),
+        },
+      });
+    } catch (err) {
+      toast({ tone: "bad", title: "Not deleted", description: errorMessage(err) });
+    }
   };
 
   return (
@@ -196,7 +241,9 @@ export const CouponsPage = () => {
         ) : undefined
       }
     >
-      {loading ? (
+      {error && !data ? (
+        <ScopeState error={error} reload={reload} onShowAll={() => setStoreId("")} what="your coupons" />
+      ) : loading && !data ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-hidden>
           {Array.from({ length: 3 }, (_, i) => (
             <Skeleton key={i} className="h-48 rounded-2xl" />
@@ -242,7 +289,7 @@ export const CouponsPage = () => {
           ) : (
             <ul className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {shown.map((c) => {
-                const state = couponState(c);
+                const state = c.state;
                 const store = storeOf(c.storeId);
                 return (
                   <li key={c.id}>
@@ -288,6 +335,7 @@ export const CouponsPage = () => {
           stores={stores}
           defaultStoreId={storeId || (stores.length === 1 ? stores[0].id : "")}
           onClose={() => setEditing(null)}
+          onSaved={reload}
         />
       )}
       <Modal
@@ -311,7 +359,19 @@ export const CouponsPage = () => {
   );
 };
 
-function CouponDialog({ coupon, stores, defaultStoreId, onClose }: { coupon: Coupon | null; stores: Store[]; defaultStoreId: string; onClose: () => void }) {
+function CouponDialog({
+  coupon,
+  stores,
+  defaultStoreId,
+  onClose,
+  onSaved,
+}: {
+  coupon: OwnerCoupon | null;
+  stores: StoreOption[];
+  defaultStoreId: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const toast = useToast();
   const [form, setForm] = useState<CouponForm>(() =>
     coupon
@@ -324,11 +384,10 @@ function CouponDialog({ coupon, stores, defaultStoreId, onClose }: { coupon: Cou
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const errs = validateCoupon(getData(), form, coupon?.id);
+    const errs = validateCoupon(form, coupon ?? undefined);
     setErrors(errs);
     if (Object.keys(errs).length) return;
     setSaving(true);
-    await fakeRequest(500);
     const values = {
       storeId: form.storeId,
       code: form.code.trim().toUpperCase(),
@@ -339,17 +398,22 @@ function CouponDialog({ coupon, stores, defaultStoreId, onClose }: { coupon: Cou
       expiresAt: form.expiresAt,
       active: form.active,
     };
-    update((d) => {
+    try {
       if (coupon) {
-        const c = d.coupons.find((x) => x.id === coupon.id);
-        if (c) Object.assign(c, values);
+        const { storeId: _storeId, ...changes } = values;
+        await updateCoupon(coupon.id, changes);
       } else {
-        d.coupons.push({ id: `c-${Date.now()}`, copies: 0, createdAt: Date.now(), ...values });
+        await createCoupon(values);
       }
-    });
-    setSaving(false);
-    toast({ title: coupon ? `${values.code} updated` : `${values.code} created`, description: values.active ? "It is live on your store page." : "It is saved as paused." });
-    onClose();
+      toast({ title: coupon ? `${values.code} updated` : `${values.code} created`, description: values.active ? "It is live on your store page." : "It is saved as paused." });
+      onSaved();
+      onClose();
+    } catch (err) {
+      setErrors(fieldErrorsOf(err) as CouponErrors);
+      toast({ tone: "bad", title: "Not saved", description: errorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const formId = "coupon-form";
@@ -433,24 +497,21 @@ function validateReply(text: string): string | null {
 
 export const ReviewsPage = () => {
   useDocumentTitle("Reviews");
-  const data = useData();
-  const user = useOwner();
   const [params, setParams] = useSearchParams();
-  const loading = useSimulatedLoading();
-  const stores = approvedOwnedStores(data, user.id);
-  const [storeId, setStoreId] = useStoreParam(stores);
+  const [storeId, setStoreId] = useStoreParam();
+  const { data, error, loading, reload } = useOwnerReviews(storeId);
+  const stores = data?.stores ?? [];
   const filter = (["all", "unanswered", "replied"].includes(params.get("filter") ?? "") ? params.get("filter") : "all") as "all" | "unanswered" | "replied";
   const [rating, setRating] = useState("");
 
   const scoped = stores.filter((s) => !storeId || s.id === storeId);
-  const reviews = scoped.flatMap((s) => visibleReviews(data, s.id));
-  const hiddenCount = data.reviews.filter((r) => scoped.some((s) => s.id === r.storeId) && r.status === "hidden").length;
+  const reviews = data?.items ?? [];
+  const hiddenCount = data?.hiddenCount ?? 0;
   const shown = reviews
     .filter((r) => (filter === "unanswered" ? !r.reply : filter === "replied" ? !!r.reply : true))
-    .filter((r) => !rating || r.rating === Number(rating))
-    .sort((a, b) => b.createdAt - a.createdAt);
+    .filter((r) => !rating || r.rating === Number(rating));
   const replied = reviews.filter((r) => r.reply).length;
-  const ratingSummary = scoped.length === 1 ? storeRating(data, scoped[0]) : null;
+  const ratingSummary = scoped.length === 1 ? (scoped[0].rating ?? null) : null;
 
   const setFilter = (f: string) =>
     setParams(
@@ -465,7 +526,9 @@ export const ReviewsPage = () => {
 
   return (
     <PortalPage title="Reviews" subtitle="Thank happy customers and answer concerns politely. Your replies are public on the store page.">
-      {loading ? (
+      {error && !data ? (
+        <ScopeState error={error} reload={reload} onShowAll={() => setStoreId("")} what="your reviews" />
+      ) : loading && !data ? (
         <Skeleton className="h-72 rounded-2xl" />
       ) : stores.length === 0 ? (
         <NoApprovedStores what="Reviews" />
@@ -512,7 +575,7 @@ export const ReviewsPage = () => {
           ) : (
             <Card className="mt-6 px-5">
               {shown.map((r) => (
-                <OwnerReview key={r.id} review={r} store={stores.find((s) => s.id === r.storeId)!} showStore={scoped.length > 1} />
+                <OwnerReview key={r.id} review={r} store={stores.find((s) => s.id === r.storeId) ?? { id: r.storeId, name: "Your store", hue: 210 }} showStore={scoped.length > 1} onChanged={reload} />
               ))}
             </Card>
           )}
@@ -522,8 +585,17 @@ export const ReviewsPage = () => {
   );
 };
 
-function OwnerReview({ review, store, showStore }: { review: Review; store: Store; showStore: boolean }) {
-  const user = useOwner();
+function OwnerReview({
+  review,
+  store,
+  showStore,
+  onChanged,
+}: {
+  review: OwnerReview;
+  store: Pick<StoreBrief, "id" | "name" | "hue">;
+  showStore: boolean;
+  onChanged: () => void;
+}) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(review.reply?.text ?? "");
@@ -531,7 +603,7 @@ function OwnerReview({ review, store, showStore }: { review: Review; store: Stor
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reporting, setReporting] = useState(false);
-  const reported = review.flags.some((f) => f.by === user.id);
+  const reported = review.reportedByMe;
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -539,24 +611,28 @@ function OwnerReview({ review, store, showStore }: { review: Review; store: Stor
     setError(err);
     if (err) return;
     setSaving(true);
-    await fakeRequest(400);
-    update((d) => {
-      const r = d.reviews.find((x) => x.id === review.id);
-      if (r) r.reply = { text: text.trim(), at: Date.now() };
-    });
-    setSaving(false);
-    setEditing(false);
-    toast({ title: review.reply ? "Reply updated" : "Reply posted", description: "It is shown under the review on your store page." });
+    try {
+      await replyToReview(review.id, text.trim());
+      setEditing(false);
+      onChanged();
+      toast({ title: review.reply ? "Reply updated" : "Reply posted", description: "It is shown under the review on your store page." });
+    } catch (err) {
+      setError(fieldErrorsOf(err).text ?? errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const deleteReply = () => {
-    update((d) => {
-      const r = d.reviews.find((x) => x.id === review.id);
-      if (r) delete r.reply;
-    });
-    setConfirmDelete(false);
-    setText("");
-    toast({ title: "Reply deleted" });
+  const deleteReply = async () => {
+    try {
+      await deleteReplyRequest(review.id);
+      setConfirmDelete(false);
+      setText("");
+      onChanged();
+      toast({ title: "Reply deleted" });
+    } catch (err) {
+      toast({ tone: "bad", title: "Reply not deleted", description: errorMessage(err) });
+    }
   };
 
   return (
@@ -568,7 +644,7 @@ function OwnerReview({ review, store, showStore }: { review: Review; store: Stor
         </p>
       )}
       <ReviewItem
-        review={editing ? { ...review, reply: undefined } : review}
+        review={{ ...review, flags: [], reply: editing ? undefined : review.reply }}
         storeName={store.name}
         actions={
           editing ? undefined : (
@@ -628,13 +704,12 @@ function OwnerReview({ review, store, showStore }: { review: Review; store: Stor
           </>
         }
       />
-      {reporting && <ReportDialog review={review} onClose={() => setReporting(false)} />}
+      {reporting && <ReportDialog review={review} onClose={() => setReporting(false)} onReported={onChanged} />}
     </div>
   );
 }
 
-function ReportDialog({ review, onClose }: { review: Review; onClose: () => void }) {
-  const user = useOwner();
+function ReportDialog({ review, onClose, onReported }: { review: OwnerReview; onClose: () => void; onReported: () => void }) {
   const toast = useToast();
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
@@ -642,13 +717,13 @@ function ReportDialog({ review, onClose }: { review: Review; onClose: () => void
 
   const submit = () => {
     if (!reason) return setError("Choose a reason.");
-    update((d) => {
-      const r = d.reviews.find((x) => x.id === review.id);
-      if (r && !r.flags.some((f) => f.by === user.id)) r.flags.push({ by: user.id, byRole: "owner", reason, note: note.trim() || undefined, at: Date.now() });
-      notifyAdmins(d, "A review was reported", `${reason} · by a store owner`, "/admin/moderation");
-    });
-    toast({ title: "Review reported", description: "A moderator will check it. It stays visible until then." });
-    onClose();
+    reportReview(review.id, reason, note.trim())
+      .then(() => {
+        toast({ title: "Review reported", description: "A moderator will check it. It stays visible until then." });
+        onReported();
+        onClose();
+      })
+      .catch((err) => setError(errorMessage(err)));
   };
 
   return (
@@ -759,30 +834,18 @@ function VisitsChart({ series }: { series: Array<{ date: string; value: number }
 
 export const AnalyticsPage = () => {
   useDocumentTitle("Analytics");
-  const data = useData();
-  const user = useOwner();
-  const loading = useSimulatedLoading();
-  const stores = approvedOwnedStores(data, user.id);
-  const [storeId, setStoreId] = useStoreParam(stores);
+  const [storeId, setStoreId] = useStoreParam();
   const [range, setRange] = useState<Range>("30");
   const days = Number(range);
+  const { data, error, loading, reload } = useAnalytics(storeId, days);
+  const stores = data?.stores ?? [];
   const scoped = stores.filter((s) => !storeId || s.id === storeId);
-
-  const series = useMemo(() => {
-    const today = todayISO();
-    return Array.from({ length: days }, (_, i) => {
-      const date = addDaysISO(today, i - days + 1);
-      return { date, value: scoped.reduce((sum, s) => sum + (data.clicks[s.id]?.[date] ?? 0), 0) };
-    });
-  }, [data.clicks, days, scoped]);
-
-  const total = series.reduce((s, p) => s + p.value, 0);
-  const prev = scoped.reduce((sum, s) => sum + visitsInRange(data, s.id, days, days), 0);
-  const change = prev ? Math.round(((total - prev) / prev) * 100) : null;
-  const best = series.reduce((a, b) => (b.value > a.value ? b : a), series[0]);
-  const coupons = data.coupons.filter((c) => scoped.some((s) => s.id === c.storeId));
-  const since = Date.now() - days * 86_400_000;
-  const newReviews = data.reviews.filter((r) => scoped.some((s) => s.id === r.storeId) && r.status === "visible" && r.createdAt >= since).length;
+  const series = useMemo(() => data?.series ?? [], [data]);
+  const total = data?.total ?? 0;
+  const change = data?.change ?? null;
+  const best = series.reduce((a, b) => (b.value > a.value ? b : a), series[0] ?? { date: todayISO(), value: 0 });
+  const coupons = data?.coupons ?? [];
+  const newReviews = data?.newReviews ?? 0;
 
   return (
     <PortalPage
@@ -790,11 +853,10 @@ export const AnalyticsPage = () => {
       subtitle="How many shoppers DealFinder sends to your website, and how your coupons and reviews are doing."
       actions={stores.length ? <Segmented<Range> label="Date range" className="w-full sm:w-72" value={range} onChange={setRange} options={[{ value: "7", label: "7 days" }, { value: "30", label: "30 days" }, { value: "90", label: "90 days" }]} /> : undefined}
     >
-      {loading ? (
-        <div className="space-y-4" aria-hidden>
-          <Skeleton className="h-24 rounded-2xl" />
-          <Skeleton className="h-72 rounded-2xl" />
-        </div>
+      {error && !data ? (
+        <ScopeState error={error} reload={reload} onShowAll={() => setStoreId("")} what="your analytics" />
+      ) : loading && !data ? (
+        <PortalSkeleton />
       ) : stores.length === 0 ? (
         <NoApprovedStores what="Analytics" />
       ) : (
@@ -810,7 +872,7 @@ export const AnalyticsPage = () => {
               sub={change === null ? "No earlier data" : <span className={change >= 0 ? "text-ok" : "text-bad"}>{change >= 0 ? "+" : ""}{change}% vs previous {days} days</span>}
             />
             <StatTile icon={<BarChart3 />} label="Best day" value={formatNumber(best.value)} sub={formatDate(best.date)} />
-            <StatTile icon={<Ticket />} label="Coupon copies (all time)" value={formatNumber(coupons.reduce((s, c) => s + c.copies, 0))} sub={`${plural(coupons.filter((c) => isCouponLive(c)).length, "live coupon")}`} />
+            <StatTile icon={<Ticket />} label="Coupon copies (all time)" value={formatNumber(coupons.reduce((s, c) => s + c.copies, 0))} sub={`${plural(coupons.filter((c) => c.state === "live").length, "live coupon")}`} />
             <StatTile icon={<Star />} label={`New reviews (${days} days)`} value={newReviews} sub="Visible written reviews" />
           </section>
 
@@ -841,7 +903,7 @@ export const AnalyticsPage = () => {
                   </thead>
                   <tbody>
                     {scoped.map((s) => {
-                      const r = storeRating(data, s);
+                      const r = s.rating ?? { average: null, count: 0 };
                       return (
                         <tr key={s.id} className="border-t border-line">
                           <td className="px-6 py-3">
@@ -850,7 +912,7 @@ export const AnalyticsPage = () => {
                               {s.name}
                             </Link>
                           </td>
-                          <td className="px-3 py-3 text-right tabular-nums">{formatNumber(visitsInRange(data, s.id, days))}</td>
+                          <td className="px-3 py-3 text-right tabular-nums">{formatNumber(data?.visitsByStore[s.id] ?? 0)}</td>
                           <td className="px-3 py-3 text-right tabular-nums">{r.average?.toFixed(1) ?? "-"}</td>
                           <td className="px-6 py-3 text-right capitalize text-muted">{s.disabled ? "Disabled" : s.listing}</td>
                         </tr>
@@ -914,10 +976,10 @@ const TICKET_BADGE: Record<SupportTicket["status"], { label: string; tone: "bran
 
 export const SupportPage = () => {
   useDocumentTitle("Platform support");
-  const data = useData();
-  const user = useOwner();
   const [status, setStatus] = useState<"all" | SupportTicket["status"]>("all");
-  const tickets = data.tickets.filter((t) => t.ownerId === user.id).sort((a, b) => b.updatedAt - a.updatedAt);
+  const { data, error, loading, reload } = useTickets("all");
+  const { data: storeData } = useOwnerStores();
+  const tickets = data?.items ?? [];
   const shown = tickets.filter((t) => status === "all" || t.status === status);
 
   return (
@@ -930,7 +992,11 @@ export const SupportPage = () => {
         </Button>
       }
     >
-      {tickets.length === 0 ? (
+      {error && !data ? (
+        <LoadError error={error} reload={reload} what="your support requests" />
+      ) : loading && !data ? (
+        <PortalSkeleton />
+      ) : tickets.length === 0 ? (
         <EmptyState icon={<LifeBuoy />} title="No support requests yet" action={<Button to="/portal/support/new" variant="primary">Ask a question</Button>}>
           If something is unclear or not working, send us a request and follow the conversation here.
         </EmptyState>
@@ -953,8 +1019,8 @@ export const SupportPage = () => {
           ) : (
             <Card className="mt-6 divide-y divide-line">
               {shown.map((t) => {
-                const store = data.stores.find((s) => s.id === t.storeId);
-                const last = t.messages[t.messages.length - 1];
+                const store = storeData?.items.find((s) => s.id === t.storeId);
+                const last = t.lastMessage;
                 return (
                   <Link key={t.id} to={`/portal/support/${t.id}`} className="flex items-start gap-3 px-5 py-4 transition-colors hover:bg-surface-2">
                     <span className={cn("mt-2 size-2 shrink-0 rounded-full", t.ownerUnread ? "bg-brand-text" : "bg-transparent")} aria-hidden />
@@ -964,10 +1030,12 @@ export const SupportPage = () => {
                         <Badge tone={TICKET_BADGE[t.status].tone}>{TICKET_BADGE[t.status].label}</Badge>
                         {t.ownerUnread && <span className="sr-only">New reply</span>}
                       </div>
-                      <p className="mt-0.5 truncate text-sm text-muted">
-                        {last.from === "admin" ? `${last.name}: ` : "You: "}
-                        {last.text}
-                      </p>
+                      {last && (
+                        <p className="mt-0.5 truncate text-sm text-muted">
+                          {last.from === "admin" ? `${last.name}: ` : "You: "}
+                          {last.text}
+                        </p>
+                      )}
                       <p className="mt-1 text-xs text-subtle">
                         {t.ref} · {t.topic}
                         {store && ` · ${store.name}`} · {timeAgo(t.updatedAt)}
@@ -986,16 +1054,16 @@ export const SupportPage = () => {
 
 export const NewTicketPage = () => {
   useDocumentTitle("New support request");
-  const data = useData();
-  const user = useOwner();
   const toast = useToast();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const stores = ownedStores(data, user.id);
+  const { data: storeData } = useOwnerStores();
+  const stores = useMemo(() => storeData?.items ?? [], [storeData]);
   const ref = params.get("ref");
   const [form, setForm] = useState(() => ({
     topic: TOPICS.includes(params.get("topic") ?? "") ? (params.get("topic") as string) : "",
-    storeId: stores.some((s) => s.id === params.get("store")) ? (params.get("store") as string) : "",
+    // Checked by the server: an owner can only link a request to their own store.
+    storeId: params.get("store") ?? "",
     subject: ref ? `Question about ${ref}` : "",
     message: "",
   }));
@@ -1014,30 +1082,16 @@ export const NewTicketPage = () => {
     setErrors(errs);
     if (Object.keys(errs).length) return;
     setSending(true);
-    await fakeRequest(700);
-    const num = nextNumber();
-    const id = `t-${num}`;
-    const now = Date.now();
-    update((d) => {
-      d.tickets.push({
-        id,
-        ref: `SUP-${num}`,
-        ownerId: user.id,
-        storeId: form.storeId || undefined,
-        subject: form.subject.trim(),
-        topic: form.topic,
-        status: "open",
-        messages: [{ id: `m-${now}`, from: "owner", name: user.name, text: form.message.trim(), at: now }],
-        ownerUnread: false,
-        adminUnread: true,
-        createdAt: now,
-        updatedAt: now,
-      });
-      notifyAdmins(d, "New support request", `SUP-${num} · ${form.subject.trim()}`, "/admin/support");
-    });
-    setSending(false);
-    toast({ title: `Request SUP-${num} sent`, description: "You will get a notification when we reply." });
-    navigate(`/portal/support/${id}`);
+    try {
+      const { ticket } = await createTicket({ topic: form.topic, storeId: form.storeId, subject: form.subject.trim(), message: form.message.trim() });
+      toast({ title: `Request ${ticket.ref} sent`, description: "You will get a notification when we reply." });
+      navigate(`/portal/support/${ticket.id}`);
+    } catch (err) {
+      setSending(false);
+      const f = fieldErrorsOf(err);
+      setErrors({ ...f, ...(err instanceof Error && "code" in err && (err as ApiError).code === "STORE_NOT_FOUND" && { storeId: "Choose one of your stores." }) });
+      toast({ tone: "bad", title: "Request not sent", description: errorMessage(err) });
+    }
   };
 
   return (
@@ -1084,36 +1138,35 @@ export const NewTicketPage = () => {
 
 export const TicketPage = () => {
   const { ticketId } = useParams();
-  const data = useData();
-  const user = useOwner();
-  const ticket = data.tickets.find((t) => t.id === ticketId && t.ownerId === user.id);
-  useDocumentTitle(ticket ? ticket.subject : "Support request");
-  if (!ticket) return <NotYoursState what="Support request" back="/portal/support" backLabel="Back to support" />;
-  return <TicketView key={ticket.id} ticket={ticket} />;
+  const { data, error, loading, reload } = useTicket(ticketId);
+  useDocumentTitle(data ? data.ticket.subject : "Support request");
+  if (error?.status === 404) return <NotYoursState what="Support request" back="/portal/support" backLabel="Back to support" />;
+  if (error && !data) {
+    return (
+      <PortalPage title="Support request">
+        <LoadError error={error} reload={reload} what="this request" />
+      </PortalPage>
+    );
+  }
+  if (loading && !data) {
+    return (
+      <PortalPage title="Support request">
+        <PortalSkeleton />
+      </PortalPage>
+    );
+  }
+  if (!data) return null;
+  // Opening the conversation (GET) already marked the team's reply as read on the server.
+  return <TicketView key={data.ticket.id} ticket={data.ticket} store={data.store} reload={reload} />;
 };
 
-function TicketView({ ticket }: { ticket: SupportTicket }) {
-  const data = useData();
-  const user = useOwner();
+function TicketView({ ticket, store, reload }: { ticket: SupportTicket; store: StoreBrief | null; reload: () => void }) {
   const toast = useToast();
   const [reply, setReply] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
-  const store = data.stores.find((s) => s.id === ticket.storeId);
-
-  // Opening the conversation marks the administrator's reply as read.
-  useEffect(() => {
-    if (!ticket.ownerUnread) return;
-    update((d) => {
-      const t = d.tickets.find((x) => x.id === ticket.id);
-      if (t) t.ownerUnread = false;
-      d.notifications.forEach((n) => {
-        if (n.userId === user.id && n.link === `/portal/support/${ticket.id}`) n.read = true;
-      });
-    });
-  }, [ticket.id, ticket.ownerUnread, user.id]);
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
@@ -1122,32 +1175,28 @@ function TicketView({ ticket }: { ticket: SupportTicket }) {
     if (t.length > 1000) return setError("Keep the message under 1000 characters.");
     setError(null);
     setSending(true);
-    await fakeRequest(500);
-    const now = Date.now();
-    update((d) => {
-      const x = d.tickets.find((y) => y.id === ticket.id);
-      if (!x) return;
-      x.messages.push({ id: `m-${now}`, from: "owner", name: user.name, text: t, at: now });
-      x.status = "open";
-      x.adminUnread = true;
-      x.updatedAt = now;
-    });
-    setSending(false);
-    setReply("");
-    toast({ title: ticket.status === "closed" ? "Request reopened and message sent" : "Message sent" });
-    window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 50);
+    try {
+      const { reopened } = await sendTicketMessage(ticket.id, t);
+      setReply("");
+      reload();
+      toast({ title: reopened ? "Request reopened and message sent" : "Message sent" });
+      window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 50);
+    } catch (err) {
+      setError(fieldErrorsOf(err).text ?? errorMessage(err));
+    } finally {
+      setSending(false);
+    }
   };
 
-  const close = () => {
-    update((d) => {
-      const x = d.tickets.find((y) => y.id === ticket.id);
-      if (x) {
-        x.status = "closed";
-        x.updatedAt = Date.now();
-      }
-    });
-    setConfirmClose(false);
-    toast({ title: `${ticket.ref} closed`, description: "Reply any time to reopen it." });
+  const close = async () => {
+    try {
+      await closeTicket(ticket.id);
+      setConfirmClose(false);
+      reload();
+      toast({ title: `${ticket.ref} closed`, description: "Reply any time to reopen it." });
+    } catch (err) {
+      toast({ tone: "bad", title: "Not closed", description: errorMessage(err) });
+    }
   };
 
   return (

@@ -53,7 +53,9 @@ database needs no password; Atlas credentials stay in `.env` and in the hosting 
 
 ### Member 3 – Turki Andous (Store owner portal)
 
-_To be completed by Member 3._
+| Tool | How it was used | Files affected |
+|---|---|---|
+| Claude Code (Anthropic, Claude Opus 5.5 model) | Read the team work division, CONTRIBUTING.md, Member 1's server foundation and my Milestone 4 owner pages; generated the owner API (FR10–FR16): validation rules, store submission and claims, profile editing and listing status, application tracking / resubmission / withdrawal, ownership-evidence uploads in GridFS with a real DNS TXT check, coupons, review replies and reports, owner analytics and support tickets, with ownership checks on every route; wrote the API tests (normal and error cases); connected the owner pages to the API through a typed client; tested the pages in a browser (desktop and 375 px mobile) and fixed the issues found; drafted the README API reference and this entry. | `server/routes/owner.routes.js`, `server/routes/index.js` (one line), `server/controllers/owner.controller.js`, `server/services/ownerCommon.service.js`, `server/services/ownerStores.service.js`, `server/services/ownerTools.service.js`, `server/services/evidence.service.js`, `server/validators/owner.validators.js`, `server/tests/owner.test.js`, `src/lib/ownerApi.ts`, `src/lib/types.ts` (one optional field), `src/pages/owner.tsx`, `src/pages/ownerParts.tsx`, `src/pages/ownerTools.tsx`, `README.md`, `AI_USAGE.md` |
 
 ### Member 4 – Mahdi Al Hashem (Administrator portal)
 

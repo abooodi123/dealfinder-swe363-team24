@@ -5,6 +5,9 @@
  * store-details form, the Owner Dashboard (W08) and the Manage store page (W11).
  * Requirements: FR12 (edit profile), FR15 (listing status), owner-only access (NFR).
  *
+ * Data comes from the owner API (/api/portal/..., see src/lib/ownerApi.ts); the server checks
+ * every rule and ownership again, so these pages only validate to give quick feedback.
+ *
  * Other owner screens:
  *   ownerParts.tsx  Add store, Claim listing, My applications, resubmission (FR10, FR11, FR13)
  *   ownerTools.tsx  Coupons, Reviews and replies, Analytics, Platform support (FR14, FR16)
@@ -32,11 +35,13 @@ import {
   Ticket,
   Unlock,
 } from "lucide-react";
-import type { AppData, Application, ApprovalStatus, ListingStatus, PriceLevel as PriceLevelValue, Store, User } from "../lib/types";
-import { getData, update, useCurrentUser, useData } from "../lib/store";
-import { getCategory, isPublicStore, storeRating, visibleCategories } from "../lib/selectors";
-import { addDaysISO, cn, compactNumber, formatNumber, hostname, isValidEmail, isValidWebsite, plural, timeAgo, todayISO } from "../lib/format";
-import { useDocumentTitle, useSimulatedLoading } from "../lib/hooks";
+import type { Application, ApprovalStatus, ListingStatus, PriceLevel as PriceLevelValue, Store, User } from "../lib/types";
+import { useCurrentUser } from "../lib/store";
+import type { ApiError } from "../lib/api";
+import { useCategories } from "../lib/publicApi";
+import { clearBrokenReports, errorMessage, fieldErrorsOf, setListingStatus, updateStore, useBadges, useDashboard, useOwnerStore, type OwnerStore } from "../lib/ownerApi";
+import { cn, compactNumber, formatNumber, hostname, isValidEmail, isValidWebsite, plural, timeAgo } from "../lib/format";
+import { useDocumentTitle } from "../lib/hooks";
 import {
   Alert,
   Badge,
@@ -65,36 +70,37 @@ export function useOwner(): User {
   return useCurrentUser() as User;
 }
 
-/** Stores the owner manages, newest first. */
-export const ownedStores = (data: AppData, ownerId: string): Store[] =>
-  data.stores.filter((s) => s.ownerId === ownerId).sort((a, b) => b.createdAt - a.createdAt);
+/** Same rule as the server: only approved, enabled, active listings are public (closed and hidden are not). */
+export const isPublicStore = (s: Pick<Store, "approval" | "disabled" | "listing">): boolean =>
+  s.approval === "approved" && !s.disabled && s.listing === "active";
 
-/** Approved stores the owner manages (the ones that can have coupons, reviews and visits). */
-export const approvedOwnedStores = (data: AppData, ownerId: string): Store[] =>
-  ownedStores(data, ownerId).filter((s) => s.approval === "approved");
-
-/** Applications (new stores and claims) sent by the owner, newest first. */
-export const ownerApplications = (data: AppData, ownerId: string): Application[] =>
-  data.applications.filter((a) => a.ownerId === ownerId).sort((a, b) => b.updatedAt - a.updatedAt);
-
-/** Total referral visits for a store over the last `days` days (today included). */
-export function visitsInRange(data: AppData, storeId: string, days: number, endOffset = 0): number {
-  const table = data.clicks[storeId] ?? {};
-  const today = todayISO();
-  let total = 0;
-  for (let i = endOffset; i < endOffset + days; i++) total += table[addDaysISO(today, -i)] ?? 0;
-  return total;
+/** Category names for display, loaded once from the public API. */
+export function useCategoryNames(): Record<string, string> {
+  const { data } = useCategories();
+  return useMemo(() => Object.fromEntries((data?.items ?? []).map((c) => [c.id, c.name])), [data]);
 }
 
-/** Send a notification to every administrator (new submission, support message ...). */
-export function notifyAdmins(d: AppData, text: string, sub: string, link: string): void {
-  for (const admin of d.users.filter((u) => u.role === "admin")) {
-    d.notifications.unshift({ id: `n-${Date.now()}-${admin.id}`, userId: admin.id, text, sub, link, at: Date.now(), read: false });
-  }
+/** Error card with a "Try again" button, used when a portal request fails. */
+export function LoadError({ error, reload, what = "this page" }: { error: ApiError; reload: () => void; what?: string }) {
+  return (
+    <Alert tone="bad" title={`We could not load ${what}`}>
+      {error.message}
+      <div className="mt-2">
+        <Button size="sm" onClick={reload}>
+          Try again
+        </Button>
+      </div>
+    </Alert>
+  );
 }
 
-/** Short wait so loading states can be seen in the prototype (replaced by API calls in Milestone 5). */
-export const fakeRequest = (ms = 600) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+/** Loading placeholder for portal pages. */
+export const PortalSkeleton = () => (
+  <div className="space-y-4" aria-hidden>
+    <Skeleton className="h-24 rounded-2xl" />
+    <Skeleton className="h-72 rounded-2xl" />
+  </div>
+);
 
 const APPROVAL_LABEL: Record<ApprovalStatus | "withdrawn", { label: string; tone: "neutral" | "brand" | "ok" | "warn" | "bad" }> = {
   pending: { label: "Pending review", tone: "brand" },
@@ -113,7 +119,7 @@ export function ApprovalBadge({ status }: { status: ApprovalStatus | "withdrawn"
 const LISTING_INFO: Record<ListingStatus, { label: string; tone: "ok" | "neutral" | "bad"; help: string }> = {
   active: { label: "Active", tone: "ok", help: "Shoppers can find the store, read reviews and visit the website." },
   hidden: { label: "Hidden", tone: "neutral", help: "The store disappears from search, categories and featured spots until you show it again." },
-  closed: { label: "Closed", tone: "bad", help: "The store stays visible with a Closed badge, so shoppers know it is not taking orders." },
+  closed: { label: "Closed", tone: "bad", help: "The store is no longer shown to shoppers. Use it when the shop has stopped trading; you can reopen it at any time." },
 };
 
 /** What shoppers see for one of the owner's stores, as one badge. */
@@ -127,10 +133,9 @@ export function StoreStatusBadge({ store }: { store: Store }) {
 
 /** Tabs at the top of every portal page. Scrolls sideways on small screens instead of wrapping. */
 function PortalNav() {
-  const data = useData();
-  const user = useOwner();
-  const openTickets = data.tickets.filter((t) => t.ownerId === user.id && t.ownerUnread).length;
-  const changes = ownerApplications(data, user.id).filter((a) => a.status === "needs_changes").length;
+  const { data: badges } = useBadges();
+  const openTickets = badges?.unreadTickets ?? 0;
+  const changes = badges?.needsChanges ?? 0;
   const tabs: Array<{ to: string; label: string; icon: ReactNode; end?: boolean; count?: number }> = [
     { to: "/portal", label: "Overview", icon: <StoreIcon className="size-4" aria-hidden />, end: true },
     { to: "/portal/applications", label: "Applications", icon: <ClipboardList className="size-4" aria-hidden />, count: changes },
@@ -274,18 +279,8 @@ export const storeToValues = (s: Store): StoreDetailsValues => ({
 export const parseKeywords = (text: string): string[] =>
   Array.from(new Set(text.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean)));
 
-/** A store that already uses this website or name (the duplicate-listing rule of FR10). */
-export function findDuplicate(data: AppData, values: Pick<StoreDetailsValues, "name" | "websiteUrl">, ignoreStoreId?: string) {
-  const host = hostname(values.websiteUrl);
-  const name = values.name.trim().toLowerCase();
-  const others = data.stores.filter((s) => s.id !== ignoreStoreId && s.approval !== "rejected");
-  const byHost = host ? others.find((s) => hostname(s.websiteUrl) === host) : undefined;
-  const byName = name ? others.find((s) => s.name.trim().toLowerCase() === name) : undefined;
-  return { byHost, byName };
-}
-
-/** Validates the store details. `ignoreStoreId` skips the store being edited in the duplicate check. */
-export function validateStoreDetails(data: AppData, v: StoreDetailsValues, ignoreStoreId?: string): StoreDetailsErrors {
+/** Quick checks before sending. The server repeats them and also checks for duplicate listings. */
+export function validateStoreDetails(v: StoreDetailsValues): StoreDetailsErrors {
   const e: StoreDetailsErrors = {};
   const name = v.name.trim();
   if (name.length < 2) e.name = "Enter the store name (at least 2 characters).";
@@ -293,21 +288,29 @@ export function validateStoreDetails(data: AppData, v: StoreDetailsValues, ignor
   if (!isValidWebsite(v.websiteUrl)) e.websiteUrl = "Enter the full website address starting with https://, e.g. https://mystore.sa";
   const desc = v.description.trim();
   if (desc.length < 20) e.description = `Describe what you sell in at least 20 characters (${desc.length}/20).`;
-  else if (desc.length > 400) e.description = "Keep the description under 400 characters.";
+  else if (desc.length > 300) e.description = "Keep the description under 300 characters.";
   if (!v.categoryId) e.categoryId = "Choose the category that fits the store best.";
   const keywords = parseKeywords(v.keywords);
   if (!keywords.length) e.keywords = "Add at least one keyword shoppers might search for.";
   else if (keywords.length > 10) e.keywords = "Use at most 10 keywords.";
   else if (keywords.some((k) => k.length > 30)) e.keywords = "Each keyword must be under 30 characters.";
   if (v.contactEmail.trim() && !isValidEmail(v.contactEmail)) e.contactEmail = "Enter a valid email address or leave it empty.";
-
-  if (!e.name || !e.websiteUrl) {
-    const { byHost, byName } = findDuplicate(data, v, ignoreStoreId);
-    if (byHost && !e.websiteUrl) e.websiteUrl = `${hostname(v.websiteUrl)} is already listed as “${byHost.name}”. If it is yours, claim that listing instead.`;
-    if (byName && !e.name) e.name = `A store called “${byName.name}” is already listed. Use your store’s exact public name.`;
-  }
   return e;
 }
+
+/** Store-detail field errors from a server error (validation or duplicate listing). */
+export const storeErrorsOf = (err: unknown, prefix = ""): StoreDetailsErrors => fieldErrorsOf(err, prefix) as StoreDetailsErrors;
+
+/** The form values as the API expects them. */
+export const storeInput = (v: StoreDetailsValues) => ({
+  name: v.name.trim(),
+  websiteUrl: v.websiteUrl.trim(),
+  description: v.description.trim(),
+  categoryId: v.categoryId,
+  priceLevel: v.priceLevel,
+  keywords: parseKeywords(v.keywords).join(", "),
+  contactEmail: v.contactEmail.trim(),
+});
 
 /** The fields of a store profile. `locked` fields are shown read-only with an explanation. */
 export function StoreDetailsFields({
@@ -323,8 +326,8 @@ export function StoreDetailsFields({
   locked?: Array<keyof StoreDetailsValues>;
   idPrefix?: string;
 }) {
-  const data = useData();
-  const categories = visibleCategories(data);
+  const { data: categoryData } = useCategories();
+  const categories = categoryData?.items ?? [];
   const id = (k: string) => `${idPrefix}-${k}`;
   const lockedHint = "Changing this needs a new ownership check. Contact Platform support to change it.";
   const keywordCount = parseKeywords(values.keywords).length;
@@ -365,14 +368,14 @@ export function StoreDetailsFields({
         required
         className="sm:col-span-2"
         error={errors.description}
-        hint={`${values.description.trim().length}/400 characters. What do you sell and who is it for?`}
+        hint={`${values.description.trim().length}/300 characters. What do you sell and who is it for?`}
       >
         <TextArea
           id={id("description")}
           value={values.description}
           onChange={(e) => onChange({ description: e.target.value })}
           invalid={!!errors.description}
-          maxLength={400}
+          maxLength={300}
         />
       </Field>
       <Field label="Category" htmlFor={id("category")} required error={errors.categoryId}>
@@ -429,7 +432,7 @@ export function StoreDetailsFields({
 /* ==================================================================== */
 
 /** Active / Hidden / Closed buttons with a confirmation dialog for every change. */
-export function ListingStatusControl({ store, compact }: { store: Store; compact?: boolean }) {
+export function ListingStatusControl({ store, compact, onChanged }: { store: Store; compact?: boolean; onChanged?: () => void }) {
   const toast = useToast();
   const [next, setNext] = useState<ListingStatus | null>(null);
   const [saving, setSaving] = useState(false);
@@ -439,27 +442,26 @@ export function ListingStatusControl({ store, compact }: { store: Store; compact
   const confirm = async () => {
     if (!next) return;
     setSaving(true);
-    await fakeRequest(400);
-    const prev = store.listing;
-    update((d) => {
-      const s = d.stores.find((x) => x.id === store.id);
-      if (s) s.listing = next;
-      d.log.unshift({ at: Date.now(), actor: getData().users.find((u) => u.id === store.ownerId)?.name ?? "Owner", text: `Set ${store.name} to ${LISTING_INFO[next].label}` });
-    });
-    setSaving(false);
-    setNext(null);
-    toast({
-      title: `${store.name} is now ${LISTING_INFO[next].label.toLowerCase()}`,
-      description: LISTING_INFO[next].help,
-      action: {
-        label: "Undo",
-        onClick: () =>
-          update((d) => {
-            const s = d.stores.find((x) => x.id === store.id);
-            if (s) s.listing = prev;
-          }),
-      },
-    });
+    try {
+      const { previous } = await setListingStatus(store.id, next);
+      setNext(null);
+      onChanged?.();
+      toast({
+        title: `${store.name} is now ${LISTING_INFO[next].label.toLowerCase()}`,
+        description: LISTING_INFO[next].help,
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void setListingStatus(store.id, previous)
+              .then(() => onChanged?.())
+              .catch((err) => toast({ tone: "bad", title: "Could not undo", description: errorMessage(err) })),
+        },
+      });
+    } catch (err) {
+      toast({ tone: "bad", title: "Status not changed", description: errorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const icons: Record<ListingStatus, ReactNode> = {
@@ -544,29 +546,31 @@ function DashboardSkeleton() {
 
 export const OwnerDashboardPage = () => {
   useDocumentTitle("Store Portal");
-  const data = useData();
   const user = useOwner();
-  const loading = useSimulatedLoading();
+  const { data, error, loading, reload } = useDashboard();
+  const categoryNames = useCategoryNames();
   const [query, setQuery] = useState("");
 
-  const stores = ownedStores(data, user.id);
+  const stores = useMemo(() => data?.stores ?? [], [data]);
   const approved = stores.filter((s) => s.approval === "approved");
-  const applications = ownerApplications(data, user.id);
-  const storeIds = new Set(approved.map((s) => s.id));
-
-  const visits30 = approved.reduce((sum, s) => sum + visitsInRange(data, s.id, 30), 0);
-  const visitsPrev = approved.reduce((sum, s) => sum + visitsInRange(data, s.id, 30, 30), 0);
+  const summary = data?.summary;
+  const visits30 = summary?.visits30 ?? 0;
+  const visitsPrev = summary?.visitsPrev30 ?? 0;
   const change = visitsPrev ? Math.round(((visits30 - visitsPrev) / visitsPrev) * 100) : 0;
-  const liveCoupons = data.coupons.filter((c) => storeIds.has(c.storeId) && c.active && c.expiresAt >= todayISO()).length;
-  const unanswered = data.reviews.filter((r) => storeIds.has(r.storeId) && r.status === "visible" && !r.reply);
-  const pendingApps = applications.filter((a) => a.status === "pending").length;
+  const liveCoupons = summary?.liveCoupons ?? 0;
+  const unansweredCount = summary?.unansweredReviews ?? 0;
+  const pendingApps = summary?.pendingApplications ?? 0;
+  // Latest application of each store, newest first, for "Recent applications".
+  const applications = stores
+    .flatMap((s) => (s.application ? [{ ...s.application, storeName: s.name }] : []))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 
   const attention = useMemo(() => {
     const items: AttentionItem[] = [];
-    for (const a of applications.filter((x) => x.status === "needs_changes")) {
-      const store = data.stores.find((s) => s.id === a.storeId);
-      const open = a.feedback.filter((f) => !f.done).length;
-      items.push({ key: a.id, icon: <Pencil />, tone: "warn", text: `${store?.name ?? "Your store"} needs changes`, sub: `${a.ref} · ${plural(open, "item")} to fix`, to: `/portal/applications/${a.id}` });
+    if (!data) return items;
+    for (const a of data.needsChanges) {
+      const store = stores.find((s) => s.id === a.storeId);
+      items.push({ key: a.id, icon: <Pencil />, tone: "warn", text: `${store?.name ?? "Your store"} needs changes`, sub: `${a.ref} · ${plural(a.openFeedback, "item")} to fix`, to: `/portal/applications/${a.id}` });
     }
     for (const s of stores.filter((x) => x.disabled)) {
       items.push({ key: `d-${s.id}`, icon: <Ban />, tone: "bad", text: `${s.name} was disabled by DealFinder`, sub: s.disabledReason ?? "Contact support to learn more", to: `/portal/stores/${s.id}` });
@@ -574,14 +578,14 @@ export const OwnerDashboardPage = () => {
     for (const s of approved.filter((x) => x.brokenReports > 0)) {
       items.push({ key: `b-${s.id}`, icon: <AlertTriangle />, tone: "bad", text: `Shoppers could not open ${s.name}’s website`, sub: plural(s.brokenReports, "report"), to: `/portal/stores/${s.id}` });
     }
-    for (const t of data.tickets.filter((x) => x.ownerId === user.id && x.ownerUnread)) {
+    for (const t of data.unreadTickets) {
       items.push({ key: t.id, icon: <LifeBuoy />, tone: "brand", text: "Support replied to your request", sub: `${t.ref} · ${t.subject}`, to: `/portal/support/${t.id}` });
     }
-    if (unanswered.length) {
-      items.push({ key: "reviews", icon: <MessageSquare />, tone: "brand", text: `${plural(unanswered.length, "review")} without a reply`, sub: "A quick reply builds trust with shoppers", to: "/portal/reviews?filter=unanswered" });
+    if (unansweredCount) {
+      items.push({ key: "reviews", icon: <MessageSquare />, tone: "brand", text: `${plural(unansweredCount, "review")} without a reply`, sub: "A quick reply builds trust with shoppers", to: "/portal/reviews?filter=unanswered" });
     }
     return items;
-  }, [applications, approved, data.stores, data.tickets, stores, unanswered.length, user.id]);
+  }, [approved, data, stores, unansweredCount]);
 
   const q = query.trim().toLowerCase();
   const shown = q ? stores.filter((s) => s.name.toLowerCase().includes(q) || hostname(s.websiteUrl).includes(q)) : stores;
@@ -602,9 +606,11 @@ export const OwnerDashboardPage = () => {
         </>
       }
     >
-      {loading ? (
+      {error && !data ? (
+        <LoadError error={error} reload={reload} what="your Store Portal" />
+      ) : loading && !data ? (
         <DashboardSkeleton />
-      ) : stores.length === 0 && applications.length === 0 ? (
+      ) : stores.length === 0 && !data?.hasApplications ? (
         <EmptyState
           icon={<StoreIcon />}
           title="List your first store"
@@ -682,7 +688,7 @@ export const OwnerDashboardPage = () => {
             ) : (
               <ul className="mt-4 space-y-3">
                 {shown.map((s) => (
-                  <ListingRow key={s.id} store={s} application={applications.find((a) => a.storeId === s.id)} />
+                  <ListingRow key={s.id} store={s} visits30={s.visits30} categoryName={categoryNames[s.categoryId]} application={s.application ?? undefined} onChanged={reload} />
                 ))}
               </ul>
             )}
@@ -701,7 +707,7 @@ export const OwnerDashboardPage = () => {
               </div>
               <Card className="mt-4 divide-y divide-line">
                 {applications.slice(0, 4).map((a) => {
-                  const store = data.stores.find((s) => s.id === a.storeId);
+                  const store = { name: a.storeName };
                   return (
                     <Link key={a.id} to={`/portal/applications/${a.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-4 transition-colors hover:bg-surface-2">
                       <span className="font-mono text-sm text-subtle">{a.ref}</span>
@@ -727,7 +733,7 @@ export const OwnerDashboardPage = () => {
               {[
                 { to: "/portal/stores/new", icon: <FilePlus2 />, label: "Add a store", sub: "Submit for verification" },
                 { to: "/portal/coupons", icon: <Ticket />, label: "Coupons", sub: `${liveCoupons} live` },
-                { to: "/portal/reviews", icon: <Star />, label: "Reviews", sub: `${unanswered.length} without reply` },
+                { to: "/portal/reviews", icon: <Star />, label: "Reviews", sub: `${unansweredCount} without reply` },
                 { to: "/portal/analytics", icon: <BarChart3 />, label: "Analytics", sub: "Visits and coupon use" },
                 { to: "/portal/support", icon: <LifeBuoy />, label: "Platform support", sub: "Ask the DealFinder team" },
               ].map((s) => (
@@ -750,10 +756,20 @@ export const OwnerDashboardPage = () => {
 };
 
 /** One store in "My listings" with its status, numbers and actions. */
-function ListingRow({ store, application }: { store: Store; application?: Application }) {
-  const data = useData();
-  const rating = storeRating(data, store);
-  const category = getCategory(data, store.categoryId);
+function ListingRow({
+  store,
+  application,
+  visits30,
+  categoryName,
+  onChanged,
+}: {
+  store: OwnerStore;
+  application?: Application;
+  visits30: number;
+  categoryName?: string;
+  onChanged: () => void;
+}) {
+  const rating = store.rating;
   const approved = store.approval === "approved";
   return (
     <li>
@@ -770,16 +786,16 @@ function ListingRow({ store, application }: { store: Store; application?: Applic
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
               <span className="truncate">{hostname(store.websiteUrl)}</span>
-              {category && <span>{category.name}</span>}
+              {categoryName && <span>{categoryName}</span>}
               {approved && <RatingInline rating={rating} />}
-              {approved && <span>{formatNumber(visitsInRange(data, store.id, 30))} visits / 30 days</span>}
+              {approved && <span>{formatNumber(visits30)} visits / 30 days</span>}
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {approved && !store.disabled ? (
             <>
-              <ListingStatusControl store={store} compact />
+              <ListingStatusControl store={store} compact onChanged={onChanged} />
               <Button size="sm" to={`/portal/stores/${store.id}`} icon={<Pencil className="size-4" />}>
                 Manage
               </Button>
@@ -805,24 +821,46 @@ function ListingRow({ store, application }: { store: Store; application?: Applic
 
 export const ManageStorePage = () => {
   const { storeId } = useParams();
-  const data = useData();
-  const user = useOwner();
-  const store = data.stores.find((s) => s.id === storeId && s.ownerId === user.id);
-  useDocumentTitle(store ? `Manage ${store.name}` : "Store");
-  if (!store) return <NotYoursState what="Store" back="/portal" backLabel="Back to Store Portal" />;
-  // `key` resets the form when the owner switches between stores.
-  return <ManageStore key={store.id} store={store} />;
+  const { data, error, loading, reload } = useOwnerStore(storeId);
+  useDocumentTitle(data ? `Manage ${data.store.name}` : "Store");
+  if (error?.status === 404) return <NotYoursState what="Store" back="/portal" backLabel="Back to Store Portal" />;
+  if (error && !data) {
+    return (
+      <PortalPage title="Store">
+        <LoadError error={error} reload={reload} what="this store" />
+      </PortalPage>
+    );
+  }
+  if (loading && !data) {
+    return (
+      <PortalPage title="Store">
+        <PortalSkeleton />
+      </PortalPage>
+    );
+  }
+  if (!data) return null;
+  // `key` resets the form when the owner switches between stores or the saved store changes.
+  return <ManageStore key={`${data.store.id}:${data.store.updatedAt ?? ""}`} store={data.store} application={data.application} stats={data.stats} reload={reload} />;
 };
 
-function ManageStore({ store }: { store: Store }) {
-  const data = useData();
+function ManageStore({
+  store,
+  application,
+  stats,
+  reload,
+}: {
+  store: OwnerStore;
+  application: Application | null;
+  stats: { visits30: number; liveCoupons: number };
+  reload: () => void;
+}) {
+  const categoryNames = useCategoryNames();
   const toast = useToast();
   const [values, setValues] = useState<StoreDetailsValues>(() => storeToValues(store));
   const [errors, setErrors] = useState<StoreDetailsErrors>({});
   const [saving, setSaving] = useState(false);
   const [confirmFixed, setConfirmFixed] = useState(false);
 
-  const application = data.applications.filter((a) => a.storeId === store.id && a.ownerId === store.ownerId).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   const approved = store.approval === "approved";
   const editable = approved && !store.disabled;
   const original = storeToValues(store);
@@ -832,36 +870,41 @@ function ManageStore({ store }: { store: Store }) {
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const errs = validateStoreDetails(data, values, store.id);
+    const errs = validateStoreDetails(values);
     setErrors(errs);
     if (Object.keys(errs).length) {
       toast({ tone: "bad", title: "Please fix the highlighted fields" });
       return;
     }
+    // Send only what changed; locked fields are never sent.
+    const input = storeInput(values);
+    const before = storeInput(original);
+    const changes = Object.fromEntries(
+      (Object.keys(input) as Array<keyof typeof input>).filter((k) => input[k] !== before[k] && !locked.includes(k)).map((k) => [k, input[k]]),
+    );
     setSaving(true);
-    await fakeRequest();
-    update((d) => {
-      const s = d.stores.find((x) => x.id === store.id);
-      if (!s) return;
-      s.name = values.name.trim();
-      s.websiteUrl = values.websiteUrl.trim();
-      s.description = values.description.trim();
-      s.categoryId = values.categoryId;
-      s.priceLevel = values.priceLevel;
-      s.keywords = parseKeywords(values.keywords);
-      s.contactEmail = values.contactEmail.trim() || undefined;
-    });
-    setSaving(false);
-    toast({ title: "Store profile saved", description: "Shoppers see the changes right away." });
+    try {
+      await updateStore(store.id, changes);
+      toast({ title: "Store profile saved", description: "Shoppers see the changes right away." });
+      reload();
+    } catch (err) {
+      const fieldErrs = storeErrorsOf(err);
+      setErrors(fieldErrs);
+      toast({ tone: "bad", title: "Not saved", description: errorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const markFixed = () => {
-    update((d) => {
-      const s = d.stores.find((x) => x.id === store.id);
-      if (s) s.brokenReports = 0;
-    });
-    setConfirmFixed(false);
-    toast({ title: "Thanks! The broken-link reports were cleared." });
+  const markFixed = async () => {
+    try {
+      await clearBrokenReports(store.id);
+      setConfirmFixed(false);
+      toast({ title: "Thanks! The broken-link reports were cleared." });
+      reload();
+    } catch (err) {
+      toast({ tone: "bad", title: "Reports not cleared", description: errorMessage(err) });
+    }
   };
 
   return (
@@ -936,7 +979,7 @@ function ManageStore({ store }: { store: Store }) {
               </h2>
               <p className="mt-1 text-sm text-muted">{LISTING_INFO[store.listing].help}</p>
               <div className="mt-4">
-                <ListingStatusControl store={store} />
+                <ListingStatusControl store={store} onChanged={reload} />
               </div>
             </Card>
           )}
@@ -969,7 +1012,7 @@ function ManageStore({ store }: { store: Store }) {
               <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-subtle">Category</dt>
-                  <dd className="mt-0.5 font-medium">{getCategory(data, store.categoryId)?.name ?? "-"}</dd>
+                  <dd className="mt-0.5 font-medium">{categoryNames[store.categoryId] ?? "-"}</dd>
                 </div>
                 <div>
                   <dt className="text-subtle">Price level</dt>
@@ -1000,16 +1043,16 @@ function ManageStore({ store }: { store: Store }) {
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted">Rating</dt>
                   <dd>
-                    <RatingInline rating={storeRating(data, store)} />
+                    <RatingInline rating={store.rating} />
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted">Visits (30 days)</dt>
-                  <dd className="font-semibold">{formatNumber(visitsInRange(data, store.id, 30))}</dd>
+                  <dd className="font-semibold">{formatNumber(stats.visits30)}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted">Live coupons</dt>
-                  <dd className="font-semibold">{data.coupons.filter((c) => c.storeId === store.id && c.active && c.expiresAt >= todayISO()).length}</dd>
+                  <dd className="font-semibold">{stats.liveCoupons}</dd>
                 </div>
               </dl>
             </Card>
