@@ -222,7 +222,7 @@ The same accounts exist in the database, with hashed passwords.
 5. **Leaving notice** – press *Visit official website*, then *Stay on DealFinder* or *Continue to website*.
 6. **Website down** – open *Palm & Pine Decor* and press *Visit official website*, then *Report broken link*.
 7. **Guest save** – as a guest press *Save to favorites*, choose *Log in*, sign in as the shopper and you return to the store with it saved.
-8. **Store owner** – sign in as the store owner. Open *Aroma Lane needs changes*: the resubmit form rejects the 9-digit registration number until it has 10 digits, and every requested change must be ticked. Try *Hidden* on *Urban Nest*, create a coupon, reply to the 3-star review, and add a store using the website `https://loomlinen.sa` to see the duplicate check suggest a claim.
+8. **Store owner** – sign in as the store owner (all owner pages use the database). Open *Aroma Lane needs changes*: the resubmit form rejects the 9-digit registration number until it has 10 digits, and every requested change must be ticked. Set *Urban Nest* to *Hidden* and it disappears from Explore (*Undo* brings it back). Create a coupon, reply to the 3-star review, and add a store with a PDF certificate: it appears under *My applications* as *Pending review*. Adding a store with the website `https://loomlinen.sa` is refused as a duplicate and suggests claiming *Loom & Linen* instead.
 9. **Administrator** – sign in as the administrator, open *Submissions* and approve *Henna House*; it appears on Explore with the Verified badge. The [requirements guide](http://localhost:5173/guide) lists what to try for FR17–FR24.
 10. **Responsive** – resize the window or use the browser's device toolbar; the filters collapse behind a *Filters* button and the navbar becomes a menu on mobile.
 
@@ -650,6 +650,16 @@ expiry, suspension, logout, activation and reset links (used, expired, wrong kin
 change logging out other browsers, account deletion, favorites (no duplicates, closed stores, unavailable
 stores), and reviews (one per store, validation, author-only edits, rating recalculation, reports).
 
+The store owner tests (Member 3, 37) sign in through the real login route and cover access control (guest 401,
+shopper / admin 403, another owner's records 404), the dashboard and tab counters, profile editing (only sent
+fields change, locked name and website of verified stores, duplicate names, hidden categories), Active / Hidden /
+Closed and its effect on public pages, evidence uploads (type checked from the file's bytes, 4 MB limit, download
+only by the owner or an administrator, someone else's file refused), store submission (duplicate websites with the
+*claimable* hint, email on the store's domain, DNS TXT check), claims (one open claim per listing, owned and
+non-public listings), applications (requested changes, resubmission with the same or a new APP number, withdrawal
+removing the unapproved store), coupons (rules, duplicate codes, pause, delete removing featured slots), review
+replies and reports, analytics and support tickets (read marking, reopening, closing twice).
+
 You can also try every endpoint by hand with the `curl` examples above or with Postman.
 
 ---
@@ -760,8 +770,35 @@ desktop and a phone (375 px). Together with `npm run test:api` (43 account tests
 | Issue | Fix |
 |---|---|
 | No email service: activation links are shown on the page, and password-reset links cannot be delivered on the live site. | Send the links with an email API (e.g. Resend or SendGrid), with its API key only in Vercel's environment variables; `createLink()` in `server/services/link.service.js` is the one place to change. |
-| Owner and administrator pages still read the prototype data in the browser; after login the server's user is copied there so they keep working. | Members 3 and 4 move their pages to their API routes; then the copy in `src/lib/store.ts` can be removed. |
+| Administrator pages still read the prototype data in the browser; after login the server's user is copied there so they keep working. (The owner pages already use `/api/portal/...`.) | Member 4 moves the administrator pages to their API routes; then the copy in `src/lib/store.ts` can be removed. |
 | After reloading a store page, the *Report* button shows again for a review you already reported (the server still refuses a second report and the button then shows *Reported*). | Return `reportedByMe` with each review in `GET /api/stores/:id`. |
+
+### Store owner portal on the live site (Member 3)
+
+Sign in as the store owner (`faisal@example.com` / `Owner#2026`). Run this after each deployment, and run the
+persistence checks again after a redeploy (Vercel starts new server instances, so nothing may depend on the server's
+memory or disk). Items marked ★ on both desktop and a phone (375 px). Together with `npm run test:api` (37 owner tests).
+
+| Requirement | What is tested |
+|---|---|
+| FR10 Add a store | ★ The three steps with errors under each field; a PDF or image certificate uploads and can be opened again from the application; a file over 4 MB or of another type is refused; a website that is already listed is refused and an unowned one offers *Claim*; the new store is *Pending review* and is not on Explore. |
+| FR11 Claim a listing | ★ Claim an unowned listing (e.g. *StrideLab Running*); a second claim shows *already being reviewed*; claiming a store that has an owner, or your own, is blocked. |
+| FR12 Manage store | ★ Edit the description and keywords and see them on the public store page; name and website of a verified store are locked; *It works now* clears broken-link reports. |
+| FR13 Applications | ★ Filters and counts; tick requested changes (they stay ticked after a reload); resubmit; a rejected application creates a new APP number; *Withdraw* removes an unapproved store. |
+| FR14 Coupons | ★ Create, edit, pause / activate and delete (with *Undo*); duplicate codes, over 90 %, over 10,000 SAR and dates beyond one year are refused; paused and expired coupons are not on the public store page. |
+| FR15 Listing status | ★ *Hidden* and *Closed* remove the store from Explore and its page at once; *Active* (or *Undo*) brings it back. |
+| FR16 Support (owner side) | ★ New request with an optional store; the administrator's reply marks the tab; opening it clears the mark; *Close request*; a new message reopens it. |
+| Reviews and analytics | Reply, edit and delete a reply (links and phone numbers refused); report a review once; analytics for 7, 30 and 90 days and per store. |
+| Persistence | After a redeploy: the submitted store, the uploaded certificate (still downloadable), coupons, replies and tickets are all still there. |
+| Access | Another owner's store, application or ticket shows *not found*; a shopper opening `/portal` sees *Access denied*. |
+
+**Known issues and planned fixes (before the presentation):**
+
+| Issue | Fix |
+|---|---|
+| Business-email evidence only checks that the address is on the store's domain; no confirmation email is sent (there is no email service yet). | Send a one-time code with the same email API planned for account links, and keep the code on the server. |
+| Certificates must be under 4 MB because Vercel limits a request body to 4.5 MB. | Upload larger files straight to storage with a signed upload URL if needed. |
+| A certificate that is uploaded but never used in an application stays in GridFS. | A small clean-up job that deletes unused files older than a day. |
 
 ---
 
@@ -779,9 +816,9 @@ desktop and a phone (375 px). Together with `npm run test:api` (43 account tests
 │   ├── app.js               # Express app: security, JSON, routes, 404, error handler
 │   ├── config/              # env.js (environment variables), db.js (MongoDB connection)
 │   ├── models/              # Mongoose schemas, one per collection (index.js lists owners)
-│   ├── routes/              # URL -> middleware -> controller, one file per member
+│   ├── routes/              # URL -> middleware -> controller, one file per member (owner.routes.js: Member 3)
 │   ├── controllers/         # Read the validated request, call a service, send the response
-│   ├── services/            # Business rules and database queries
+│   ├── services/            # Business rules and database queries (owner*.service.js, evidence.service.js: Member 3)
 │   ├── validators/          # Zod schemas for params, query strings and bodies
 │   ├── middleware/          # validate, errorHandler, security (CORS, headers, rate limits), auth
 │   ├── utils/               # ApiError, ids, dates, password hashing, toClient (JSON shape)
@@ -795,6 +832,7 @@ desktop and a phone (375 px). Together with `npm run test:api` (43 account tests
 │   ├── lib/                 # Data and logic (no UI)
 │   │   ├── api.ts           # API client: api.get/post..., useApi() hook, ApiError
 │   │   ├── publicApi.ts     # Member 1: typed requests and hooks for the public pages
+│   │   ├── ownerApi.ts      # Member 3: typed requests and hooks for the store owner portal
 │   │   ├── types.ts         # Data model shared by every page (and by the API responses)
 │   │   ├── seed.ts          # Fictional demo data and demo accounts
 │   │   ├── store.ts         # Prototype in-browser data (pages not yet moved to the API)
