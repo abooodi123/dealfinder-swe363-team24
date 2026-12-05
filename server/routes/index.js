@@ -12,6 +12,7 @@ import { Router } from "express";
 import { connectDB } from "../config/db.js";
 import { loadUser } from "../middleware/auth.js";
 import catalogRoutes from "./catalog.routes.js";
+import authRoutes from "./auth.routes.js";
 
 const router = Router();
 
@@ -36,5 +37,6 @@ router.use(async (_req, _res, next) => {
 router.use(loadUser);
 
 router.use(catalogRoutes);
+router.use(authRoutes);
 
 export default router;

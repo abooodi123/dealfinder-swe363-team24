@@ -177,6 +177,8 @@ chats, issues or AI tools. The server checks the variables at start-up and stops
 | `NODE_ENV` | API | No | `development` | `production` turns off request logging and trusts the hosting proxy. |
 | `CLIENT_ORIGIN` | API | No | *(empty)* | Extra web origins allowed to call the API from a browser (CORS), comma-separated. Leave empty when the app and API share one domain. |
 | `RATE_LIMIT_PER_MINUTE` | API | No | `300` | Requests per minute allowed from one IP address to `/api`. |
+| `SESSION_HOURS` | API | No | `168` | How long a login lasts before the user must log in again (hours; 168 = 7 days). |
+| `EMAIL_LINKS_IN_RESPONSE` | API | No | `true` locally, `false` in production | No email service: `true` returns password-reset links in the API response so the page can show them. Keep it off on the live site. |
 | `VITE_API_URL` | React app | No | *(empty)* | Base URL of the API if it runs on another domain. Only `VITE_` variables reach the browser, so never put secrets in them. |
 
 ### Browser tests (Member 4)
