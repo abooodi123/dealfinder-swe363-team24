@@ -1,5 +1,7 @@
 # DealFinder
 
+> **Member 4 update:** Administrator workflows now use Express/MongoDB, with server-side permissions, validation, audit logs and owner notifications. See [implementation and deployment handoff](docs/MEMBER4_START_HERE.md), [API reference](docs/MEMBER4_API.md) and [verification report](docs/MEMBER4_TEST_REPORT.md). This source update must be merged and deployed before it appears on the current live URL.
+
 **SWE 363 Web Engineering · Team 24 (Section 02) · Milestone 5: Back-End (Node.js, Express, MongoDB)**
 
 DealFinder is an online store directory that helps shoppers **find, compare and visit trusted online stores**.
@@ -12,8 +14,8 @@ DealFinder does **not** sell products or process payments. It links to each reta
 **Live site:** <https://dealfinder-swe363-team24.vercel.app> (API health: <https://dealfinder-swe363-team24.vercel.app/api/health>)
 
 > **Milestone 5:** the React front end (Milestone 4) now talks to a **Node.js + Express REST API** backed by
-> **MongoDB**. Public browsing (Home, Explore, Store details) already reads from the API; the account, owner and
-> administrator pages are being moved from the browser-only prototype data to the API by Members 2–4.
+> **MongoDB**. Public browsing, account actions and the owner portal use the API. Member 4 has now connected the
+> administrator portal to the API as well. The shared browser store remains for legacy UI compatibility.
 > All data is fictional.
 
 ---
@@ -80,20 +82,18 @@ Every owner page reads and writes MongoDB through the `/api/portal/...` routes (
 
 ### Administrator portal (Member 4)
 
-All admin pages share one sub-navigation (Overview, Submissions, Catalog, Categories, Moderation, Featured, Analytics, Support) with live counts of what is waiting.
-Every decision is written to the activity log, and the affected store owner gets a notification.
+All administrator data and mutations use `/api/admin/...`, protected by the real session cookie and administrator role. Decisions create audit records and notifications. Each page handles loading, failures and empty results.
 
-- **Overview** – six live numbers (submissions waiting, reported reviews, open support requests, live stores, referral visits in 30 days, featured today), a *Needs a decision* list ordered by priority and age, and recent administrator activity.
-- **Submissions (FR17)** – Waiting / With owner / Decided tabs, search by store, owner or APP number, type filter, and a *Competing claim* warning when two owners claim the same store. The submission page shows the store, the proof of ownership (with warnings such as a 9-digit registration number or a missing DNS record), the owner and the history. *Approve*, *Request changes* (1–5 items, each 10+ characters) and *Reject* (reason of 20+ characters, with quick reasons). Approving a claim gives the owner the listing and rejects the competing claim automatically. If another admin already decided, nothing is changed and a clear message is shown.
-- **Catalog (FR19, FR20)** – every store with its status (Live, Closed, Hidden by owner, Disabled, Waiting for review, Changes requested, Rejected), search, status and category filters. *Disable* asks for a reason and hides the store everywhere immediately (with Undo); *Restore* brings it back; *Delete* lists what will be removed (reviews, coupons, featured slots, submissions, favorites) and requires typing the store name.
-- **Add / edit a store (FR18, FR19)** – name, https website, category, price level, description (20–300 characters), up to 10 keywords, contact email and the Verified badge, with a live preview. Duplicate names and websites are rejected. Leaving with unsaved changes asks for confirmation.
-- **Categories (FR21)** – add with an icon picker, rename, move up / down (this is the order on Home and Explore), hide / show (with Undo), and delete; deleting a category that still has stores asks where to move them.
-- **Review moderation (FR22)** – Reported / Hidden / All tabs with search. *Keep* dismisses the reports (with Undo), *Hide* needs a reason and shows how the store's rating will change, *Restore* and *Delete* (with confirmation). Hidden and deleted reviews stop counting toward the rating immediately, including reviews that were part of the imported rating history.
-- **Featured content (FR23)** – Showing now / Scheduled / Ended. Schedule a store (Home or Explore) or a coupon (Home) with a first and last day. Rules: live stores and active coupons only, no past start dates, at most 60 days, a coupon slot cannot outlast the coupon, no duplicate slot for the same item, and at most 6 stores and 6 coupons on Home (4 stores on Explore) on any day. Running slots warn when their store or coupon is no longer shown; *End now* or *Remove*.
-- **Analytics (FR24)** – 7 / 30 / 90 days or a custom range (validated), category filter, totals with the change against the previous period, a referral-visits chart (daily, weekly for long ranges) with hover / keyboard values and a table view, stores ranked by visits with share and change, and **Export CSV** of exactly what is shown.
-- **Support (admin side of FR16)** – owners' requests with Open / Answered / Closed filters and search; opening a request marks it read; replying notifies the owner; close and reopen.
-- **Requirements guide** (`/guide`) – FR01–FR24 and the two extras, each with its screen, its owner and the steps to try (including error cases), filterable by role; *Open as …* signs in with the matching demo account.
-- **Access denied** – shown when a signed-in user opens another role's page, with a button to log in with the right account.
+- **Overview:** live counts, oldest pending applications/unread support requests and recent audit entries.
+- **Submissions (FR17):** search, type/status filters and paging; applicant, ownership evidence download, history and competing claims; approve, reject with a reason, or request corrections. Approving a claim closes competing claims. Already-decided applications return a conflict.
+- **Catalog (FR18-FR20):** search, category/status filters, paging, create/edit, disable with a reason, restore and delete with exact-name confirmation. Forms validate HTTPS websites, categories, price levels, up to 8 keywords, optional owner-account email and Verified status.
+- **Categories (FR21):** add/edit/icon, reorder, hide/show, and delete with required store reassignment. Public browsing uses the saved order.
+- **Moderation (FR22):** reported/hidden/all views, search, keep/hide/restore/delete. Hiding requires a reason; deletion is confirmed. Public ratings are recalculated, including imported review history.
+- **Featured (FR23):** search eligible stores, choose current coupons, location and dates; list/filter/paginate schedules, end immediately or remove after confirmation. Three items per location/kind, at most 90 days, no past start or expired/inactive content.
+- **Analytics (FR24):** 7/30/90 days or custom dates, category/store filters, totals, accessible visits chart/data table, store/category breakdown and matching CSV export.
+- **Support (FR16 admin side):** search/filter/paginate requests, read/reply, close/reopen. Replies persist in the owner's conversation and set unread notifications.
+
+See [Administrator API reference](docs/MEMBER4_API.md) and [verification report](docs/MEMBER4_TEST_REPORT.md). The development-only prototype toolbar is hidden in production builds; the ordinary login and demo accounts remain available.
 
 ---
 
@@ -184,7 +184,7 @@ chats, issues or AI tools. The server checks the variables at start-up and stops
 
 ### Browser tests (Member 4)
 
-`tests/test_admin.py` checks the administrator portal end to end in a real browser (20 checks: access control, FR16–FR24 normal and error cases, no page wider than a 375 px phone, no JavaScript errors).
+`tests/test_admin.py` checks the live API-backed administrator portal against a local database (see `tests/README.md`; covers: access control, FR16–FR24 normal and error cases, no page wider than a 375 px phone, no JavaScript errors).
 
 ```bash
 pip install playwright
@@ -396,7 +396,7 @@ collection (used by the owner and administrator analytics).
 These sections are added by each member as their routes are built (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 - **Store owner portal (Member 3):** `/api/portal/...` – see [below](#store-owner-portal-api-member-3).
-- **Administrator portal (Member 4):** `/api/admin/...` – *to be documented by Member 4.*
+- **Administrator portal (Member 4):** `/api/admin/...` - implemented. See [Administrator API reference](docs/MEMBER4_API.md) for every route, method, body, response, example and error case. Start with [Mahdi's handoff](docs/MEMBER4_START_HERE.md).
 
 ### Account endpoints (Member 2: FR01, FR09)
 
@@ -770,7 +770,7 @@ desktop and a phone (375 px). Together with `npm run test:api` (43 account tests
 | Issue | Fix |
 |---|---|
 | No email service: activation links are shown on the page, and password-reset links cannot be delivered on the live site. | Send the links with an email API (e.g. Resend or SendGrid), with its API key only in Vercel's environment variables; `createLink()` in `server/services/link.service.js` is the one place to change. |
-| Administrator pages still read the prototype data in the browser; after login the server's user is copied there so they keep working. (The owner pages already use `/api/portal/...`.) | Member 4 moves the administrator pages to their API routes; then the copy in `src/lib/store.ts` can be removed. |
+| The previous live deployment does not yet include Member 4's new administrator API. The completed administrator pages in this code use `/api/admin/...` and MongoDB. | Merge the Member 4 branch and redeploy Vercel, then run `npm run check:live:admin`. The shared browser store still supports unrelated legacy shopper/prototype UI; admin business data no longer uses it. |
 | After reloading a store page, the *Report* button shows again for a review you already reported (the server still refuses a second report and the button then shows *Reported*). | Return `reportedByMe` with each review in `GET /api/stores/:id`. |
 
 ### Store owner portal on the live site (Member 3)
