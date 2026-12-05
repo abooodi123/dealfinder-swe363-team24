@@ -16,6 +16,7 @@ import {
   FeaturedSlot,
   Notification,
   Review,
+  Session,
   Store,
   StoreActivity,
   SupportTicket,
@@ -25,7 +26,7 @@ import {
 import { hashPassword } from "../utils/password.js";
 import { recalculateAllRatings } from "../services/rating.service.js";
 
-const ALL_MODELS = [User, Category, Store, Review, Coupon, FeaturedSlot, Application, SupportTicket, Notification, AuditLog, StoreActivity, Counter];
+const ALL_MODELS = [User, Session, Category, Store, Review, Coupon, FeaturedSlot, Application, SupportTicket, Notification, AuditLog, StoreActivity, Counter];
 
 /** Copies a front-end record into a MongoDB document: `id` becomes `_id`. */
 const withId = ({ id, ...rest }) => ({ _id: id, ...rest });

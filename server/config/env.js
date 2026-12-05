@@ -31,6 +31,8 @@ export const env = {
   CLIENT_ORIGINS: list(process.env.CLIENT_ORIGIN),
   /** Requests per minute allowed from one IP address to /api. */
   RATE_LIMIT_PER_MINUTE: Number(process.env.RATE_LIMIT_PER_MINUTE) || 300,
+  /** How long a login lasts (hours). Default: 7 days. */
+  SESSION_HOURS: Number(process.env.SESSION_HOURS) || 168,
 };
 
 /** Stops with a clear message when a required variable is missing. */

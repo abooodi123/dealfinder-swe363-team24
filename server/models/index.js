@@ -9,6 +9,7 @@
  * | Store          | stores           | Member 1 (shared)          |
  * | StoreActivity  | storeactivities  | Member 1                   |
  * | User           | users            | Member 2                   |
+ * | Session        | sessions         | Member 2                   |
  * | Review         | reviews          | Member 2 (moderation: 4)   |
  * | Coupon         | coupons          | Member 3                   |
  * | Application    | applications     | Member 3 (decisions: 4)    |
@@ -22,6 +23,7 @@ export { Category } from "./Category.js";
 export { Store, PUBLIC_STORE_FILTER, isPublicStore } from "./Store.js";
 export { StoreActivity, activityId } from "./StoreActivity.js";
 export { User } from "./User.js";
+export { Session } from "./Session.js";
 export { Review } from "./Review.js";
 export { Coupon } from "./Coupon.js";
 export { Application } from "./Application.js";
