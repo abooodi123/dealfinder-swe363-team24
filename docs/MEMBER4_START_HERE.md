@@ -1,6 +1,8 @@
 # Mahdi - Member 4 handoff
 
-The Member 4 API and administrator screens are implemented on top of the uploaded Members 1-3 project. The administrators use MongoDB, not browser-only business data. Your production URL still runs the previous version until the changes are merged and deployed.
+**Post-commit update (5 December 2026):** The supplied `(5).zip` contains the required runtime files. Live routing, MongoDB health and administrator login are available. Live testing exposed a Vercel-forwarded `path` query parameter rejected by two strict no-input query schemas. Commit the corrected `server/validators/admin.validators.js`, its regression test, restored AI log entries and the accompanying documentation, then rerun the live smoke check. The original apply/branch instructions below are retained as a handoff reference; they do not need to be repeated for an already-updated checkout.
+
+The Member 4 API and administrator screens are implemented on top of the uploaded Members 1-3 project. The administrators use MongoDB, not browser-only business data. Your production URL now includes the administrator routes; the new validation correction still needs to be committed and deployed.
 
 ## Apply to the team's repository
 
