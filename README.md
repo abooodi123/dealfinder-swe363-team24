@@ -575,6 +575,58 @@ the first request after the function has been idle).
 | Abuse protection | Rate limits on `/api` (300 requests/min per IP, 30/min for counters), 200 KB body limit, input validation on every route, MongoDB operator keys removed from bodies. |
 | Performance | Minified build; each portal (account, owner, admin) is a separate file loaded only when opened, so Home downloads about 130 KB (gzipped) of JavaScript; React and the icons are cached separately; files in `/assets` are cached for a year (their names change on every build); one API request per public page; MongoDB indexes for every public query; one reused database connection per function instance. |
 | Updates | If a deploy happens while a page is open, a missing page file triggers one automatic reload. |
+| Logins | Session cookie `df_session` is `HttpOnly`, `SameSite=Lax` and `Secure` (because Vercel sets `NODE_ENV=production`); sessions end after `SESSION_HOURS` (default 7 days), on logout, password change or reset, and when an account is suspended or deleted. Passwords are hashed with scrypt; sessions and email links are stored only as SHA-256 hashes. MongoDB deletes expired sessions and links (TTL indexes, created automatically). `EMAIL_LINKS_IN_RESPONSE` must stay unset on Vercel. |
+
+### Accounts and shopper features on the live site (Member 2)
+
+**Demo accounts for testing** (also on the Log in page under *Prototype: demo accounts*):
+
+| Role | Email | Password | Try |
+|---|---|---|---|
+| Shopper | `noura@example.com` | `Shopper#2026` | Favorites, write / edit / delete a review, report a review, profile |
+| Store owner | `faisal@example.com` | `Owner#2026` | Owner portal; cannot use favorites or write reviews |
+| Administrator | `admin@dealfinder.app` | `Admin#2026` | Administrator portal |
+| Not activated | `pending@example.com` | `Shopper#2026` | Login shows "not active yet" with a new activation link |
+| Suspended | `blocked@example.com` | `Shopper#2026` | Login is refused |
+
+New accounts can also be created on **Sign up**: there is no email service, so the activation link appears on the
+page in a *Prototype* box. Password reset does not show its link on the live site (see *Known issues*).
+
+**Automatic live check.** `scripts/check-live-accounts.mjs` logs in with the demo accounts and checks the session
+cookie (HttpOnly, Secure, SameSite, 7-day expiry), `/api/me`, saving and removing a favorite, writing, editing and
+deleting a review (and the rating count), role restrictions (guest 401, owner 403), that reset links are not
+returned, and that logout ends the session on the server. It removes the favorite and the review it adds.
+
+```bash
+node scripts/check-live-accounts.mjs https://dealfinder-swe363-team24.vercel.app
+# PASS  shopper can log in
+# PASS  session cookie is Secure (HTTPS only)
+# ...
+# All checks passed.
+```
+
+**Requirements test checklist (Member 2).** Run on the live site after each deployment; items marked ★ on both
+desktop and a phone (375 px). Together with `npm run test:api` (43 account tests) and the live check above.
+
+| Requirement | What is tested |
+|---|---|
+| FR01 Sign up and activation | ★ Shopper sign-up shows *Check your email* with the link; errors under each field (empty, bad email, weak or mismatched password, terms); email already used; logging in before activating gives a new link; the link activates once, then shows *This link is not valid*. |
+| FR09 Store owner sign-up | ★ Business name and phone are required; a phone with too few digits is refused; the owner lands on `/portal` after login. |
+| FR01 Log in, log out, sessions | ★ Each demo role lands on its home page; wrong password and unknown email give the same message; the suspended account is refused; a reload keeps the login; logout ends it; a password change logs out another browser; a guest opening `/favorites` is sent to Log in and back; the `df_session` cookie is HttpOnly, Secure, SameSite=Lax and expires in about 7 days. |
+| FR01 Password reset | The same message for a real and an unknown email and no link on the live site; locally the link sets a new password once and the old password stops working. |
+| FR01 Profile | ★ Name (and an owner's business name and phone) saves and the navbar updates; email change needs the right password and a free email; password change checks the current password and the rules; account deletion needs the password, is refused for an owner with a live store, and logs the user out. |
+| FR06 Favorites | ★ The heart saves a store and it stays after a reload; guests are asked to log in and the store is saved afterwards; owners and administrators are told favorites are for shoppers; filter, sort, remove and *Undo* work; the empty state shows. |
+| FR07 Reviews | ★ A review with stars and text appears and the rating count goes up; missing stars, under 10 characters, links, emails or phone numbers are refused; the 1,000-character counter; edit and delete by the author (the count goes back); no second review of the same store; owners cannot open the review page. |
+| FR22 Reports (shopper side) | ★ *Report* on another person's review; *Other* needs a note; the button shows *Reported*; guests are asked to log in; the report appears on the administrator's moderation page. |
+| All Member 2 pages | ★ No sideways scrolling at 375 px; no console errors; dark and light mode. |
+
+**Known issues and planned fixes (before the presentation):**
+
+| Issue | Fix |
+|---|---|
+| No email service: activation links are shown on the page, and password-reset links cannot be delivered on the live site. | Send the links with an email API (e.g. Resend or SendGrid), with its API key only in Vercel's environment variables; `createLink()` in `server/services/link.service.js` is the one place to change. |
+| Owner and administrator pages still read the prototype data in the browser; after login the server's user is copied there so they keep working. | Members 3 and 4 move their pages to their API routes; then the copy in `src/lib/store.ts` can be removed. |
+| After reloading a store page, the *Report* button shows again for a review you already reported (the server still refuses a second report and the button then shows *Reported*). | Return `reportedByMe` with each review in `GET /api/stores/:id`. |
 
 ---
 
