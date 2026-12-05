@@ -16,10 +16,13 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        // Keep the large libraries in their own files so the browser can cache them between deploys.
-        manualChunks: {
-          react: ["react", "react-dom", "react-router-dom"],
-          icons: ["lucide-react"],
+        // Keep the libraries in their own files so browsers can cache them between deploys.
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          if (/node_modules\/(react-router|react-router-dom|cookie|set-cookie-parser)\//.test(id)) return "router";
+          if (id.includes("node_modules/lucide-react/")) return "icons";
+          return "vendor";
         },
       },
     },

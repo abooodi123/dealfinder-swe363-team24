@@ -10,32 +10,83 @@
  *   Member 3  Owner portal     src/pages/owner.tsx, ownerParts.tsx, ownerTools.tsx
  *   Member 4  Admin + system   src/pages/admin.tsx, admin2.tsx, system.tsx
  */
-import type { ReactNode } from "react";
+import { lazy, type ComponentType, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import type { Role } from "./lib/types";
 import { useCurrentUser } from "./lib/store";
 import { AppLayout } from "./ui/layout";
 
-// Member 1 - public pages
+// Member 1 - public pages: part of the main bundle, so Home, Explore and store pages open fast.
 import { ExplorePage, HomePage, NotFoundPage, StoreDetailsPage } from "./pages/public";
+// Member 4 - Access denied is used by the role guard below.
+import { AccessDeniedPage } from "./pages/system";
+
+/**
+ * Loads a page only when someone opens it (code splitting), so visitors of the public pages
+ * do not download the owner and administrator portals. If a file is missing because a new
+ * version was deployed while the tab was open, the page reloads once to get the new files.
+ */
+function lazyPage<M extends Record<string, unknown>>(load: () => Promise<M>, name: keyof M & string) {
+  return lazy(async () => {
+    try {
+      const module = await load();
+      sessionStorage.removeItem("dealfinder.reloadedForUpdate");
+      return { default: module[name] as ComponentType };
+    } catch (error) {
+      if (!sessionStorage.getItem("dealfinder.reloadedForUpdate")) {
+        sessionStorage.setItem("dealfinder.reloadedForUpdate", "1");
+        window.location.reload();
+      }
+      throw error;
+    }
+  });
+}
+
+const auth = () => import("./pages/auth");
+const shopper = () => import("./pages/shopper");
+const owner = () => import("./pages/owner");
+const ownerParts = () => import("./pages/ownerParts");
+const ownerTools = () => import("./pages/ownerTools");
+const admin = () => import("./pages/admin");
+const admin2 = () => import("./pages/admin2");
+const system = () => import("./pages/system");
+
 // Member 2 - authentication and shopper
-import { ActivatePage, ForgotPasswordPage, LoginPage, OwnerSignUpPage, SignUpPage } from "./pages/auth";
-import { FavoritesPage, ProfilePage, WriteReviewPage } from "./pages/shopper";
+const LoginPage = lazyPage(auth, "LoginPage");
+const SignUpPage = lazyPage(auth, "SignUpPage");
+const OwnerSignUpPage = lazyPage(auth, "OwnerSignUpPage");
+const ForgotPasswordPage = lazyPage(auth, "ForgotPasswordPage");
+const ActivatePage = lazyPage(auth, "ActivatePage");
+const FavoritesPage = lazyPage(shopper, "FavoritesPage");
+const ProfilePage = lazyPage(shopper, "ProfilePage");
+const WriteReviewPage = lazyPage(shopper, "WriteReviewPage");
 // Member 3 - store owner portal
-import { ManageStorePage, OwnerDashboardPage, OwnerPortalPage } from "./pages/owner";
-import { AddStorePage, ApplicationDetailPage, ApplicationsPage, ClaimStorePage } from "./pages/ownerParts";
-import { AnalyticsPage, CouponsPage, NewTicketPage, ReviewsPage, SupportPage, TicketPage } from "./pages/ownerTools";
+const OwnerDashboardPage = lazyPage(owner, "OwnerDashboardPage");
+const ManageStorePage = lazyPage(owner, "ManageStorePage");
+const OwnerPortalPage = lazyPage(owner, "OwnerPortalPage");
+const AddStorePage = lazyPage(ownerParts, "AddStorePage");
+const ApplicationDetailPage = lazyPage(ownerParts, "ApplicationDetailPage");
+const ApplicationsPage = lazyPage(ownerParts, "ApplicationsPage");
+const ClaimStorePage = lazyPage(ownerParts, "ClaimStorePage");
+const AnalyticsPage = lazyPage(ownerTools, "AnalyticsPage");
+const CouponsPage = lazyPage(ownerTools, "CouponsPage");
+const NewTicketPage = lazyPage(ownerTools, "NewTicketPage");
+const ReviewsPage = lazyPage(ownerTools, "ReviewsPage");
+const SupportPage = lazyPage(ownerTools, "SupportPage");
+const TicketPage = lazyPage(ownerTools, "TicketPage");
 // Member 4 - administrator and system pages
-import { AdminApplicationPage, AdminCatalogPage, AdminDashboardPage, AdminQueuePage, AdminStoreFormPage } from "./pages/admin";
-import {
-  AdminAnalyticsPage,
-  AdminCategoriesPage,
-  AdminFeaturedPage,
-  AdminModerationPage,
-  AdminSectionPage,
-  AdminSupportPage,
-} from "./pages/admin2";
-import { AccessDeniedPage, GuidePage } from "./pages/system";
+const AdminApplicationPage = lazyPage(admin, "AdminApplicationPage");
+const AdminCatalogPage = lazyPage(admin, "AdminCatalogPage");
+const AdminDashboardPage = lazyPage(admin, "AdminDashboardPage");
+const AdminQueuePage = lazyPage(admin, "AdminQueuePage");
+const AdminStoreFormPage = lazyPage(admin, "AdminStoreFormPage");
+const AdminAnalyticsPage = lazyPage(admin2, "AdminAnalyticsPage");
+const AdminCategoriesPage = lazyPage(admin2, "AdminCategoriesPage");
+const AdminFeaturedPage = lazyPage(admin2, "AdminFeaturedPage");
+const AdminModerationPage = lazyPage(admin2, "AdminModerationPage");
+const AdminSectionPage = lazyPage(admin2, "AdminSectionPage");
+const AdminSupportPage = lazyPage(admin2, "AdminSupportPage");
+const GuidePage = lazyPage(system, "GuidePage");
 
 /**
  * Protects a route by role (NFR security: role-based access control).
