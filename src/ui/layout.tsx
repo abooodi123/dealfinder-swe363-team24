@@ -4,7 +4,7 @@
  *
  * Owner: Member 1. Role links in the navbar point at routes owned by Members 2-4.
  */
-import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Bell,
@@ -591,6 +591,18 @@ export function PrototypeTools() {
 /* ========================= Error boundary ============================ */
 
 /** Catches crashes in a page and shows a friendly screen instead of a blank app. */
+/** Shown for a moment while a page's code is downloaded. */
+function PageLoading() {
+  return (
+    <Container className="flex min-h-[50vh] items-center justify-center py-20" aria-busy="true">
+      <span role="status" className="inline-flex items-center gap-3 text-muted">
+        <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-t-brand" aria-hidden />
+        Loading page...
+      </span>
+    </Container>
+  );
+}
+
 class ErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
 
@@ -664,7 +676,10 @@ export function AppLayout() {
       <Navbar />
       <main id="main" className="flex-1">
         <ErrorBoundary resetKey={location.pathname}>
-          <Outlet />
+          {/* Pages outside the public area are loaded on demand (see App.tsx). */}
+          <Suspense fallback={<PageLoading />}>
+            <Outlet />
+          </Suspense>
         </ErrorBoundary>
       </main>
       <Footer />

@@ -25,6 +25,7 @@ DealFinder does **not** sell products or process payments. It links to each reta
 - [Usage](#usage)
 - [API reference](#api-reference)
 - [Testing](#testing)
+- [Deployment (Milestone 6)](#deployment-milestone-6)
 - [Project structure](#project-structure)
 - [Routes](#routes)
 - [Team members and roles](#team-members-and-roles)
@@ -417,12 +418,64 @@ You can also try every endpoint by hand with the `curl` examples above or with P
 
 ---
 
+## Deployment (Milestone 6)
+
+DealFinder runs on **[Vercel](https://vercel.com)** (React app + Express API, one domain, automatic HTTPS) with the
+database on **[MongoDB Atlas](https://www.mongodb.com/atlas)**. Both are free for this project.
+
+```
+Browser ── HTTPS ──> Vercel (Singapore, sin1)
+                      ├── /assets/*, /index.html ... static React build (dist/), cached by Vercel's CDN
+                      └── /api/*  ───────────────── api/index.js -> Express app (server/app.js)
+                                                     └── TLS ──> MongoDB Atlas (AWS Singapore, ap-southeast-1)
+```
+
+### 1. MongoDB Atlas
+
+1. Create a free account and a free **M0** cluster on AWS. Ours is in **Singapore (ap-southeast-1)**; the Vercel function runs in the
+   same region (`regions` in `vercel.json`), so each database query is a short trip. If you use another region, change `regions` to match.
+2. *Database Access* → add a database user with a generated strong password and the role *Read and write to any database*.
+3. *Network Access* → add `0.0.0.0/0`. Vercel functions do not have fixed IP addresses; the connection is still
+   protected by TLS and the database password.
+4. *Connect → Drivers* → copy the connection string, put your password in it and add the database name
+   **`/dealfinder`** before the `?`, e.g. `mongodb+srv://<user>:<password>@<cluster>.mongodb.net/dealfinder?retryWrites=true&w=majority`.
+5. Load the demo data once, from your computer (the string is read from the file, never typed into chats):
+
+   ```bash
+   # put MONGODB_URI=<the Atlas string> in a file named .env.production.local (git-ignored)
+   npx tsx --env-file=.env.production.local server/seed/index.js --yes
+   ```
+
+### 2. Vercel
+
+1. Sign in to Vercel with GitHub and choose **Add New → Project → Import** `dealfinder-swe363-team24`.
+2. Vercel reads `vercel.json`: framework Vite, build `npm run build`, output `dist`, API function `api/index.js`
+   in region `sin1`. Keep these settings.
+3. *Environment Variables* (Production and Preview): `MONGODB_URI` = the Atlas string. Nothing else is required
+   (Vercel sets `NODE_ENV=production`; `CLIENT_ORIGIN` is not needed because the app and API share one domain).
+4. **Deploy.** Every push to `main` deploys the live site; every pull request gets its own preview URL.
+
+### Production configuration
+
+| Area | How it is handled |
+|---|---|
+| Secrets | `MONGODB_URI` only in Vercel's encrypted environment variables and the local git-ignored `.env`; never in the code, the repository or AI conversations. |
+| HTTPS | Vercel serves HTTPS only and redirects HTTP; `Strict-Transport-Security` makes browsers always use HTTPS. Atlas connections use TLS. |
+| CORS | The React app and the API share one domain, so browsers need no CORS permission. The API allows other origins only if listed in `CLIENT_ORIGIN`. |
+| Security headers | `vercel.json` sends a strict Content-Security-Policy (scripts only from DealFinder itself), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`; the API adds Helmet's headers. |
+| Abuse protection | Rate limits on `/api` (300 requests/min per IP, 30/min for counters), 200 KB body limit, input validation on every route, MongoDB operator keys removed from bodies. |
+| Performance | Minified build; each portal (account, owner, admin) is a separate file loaded only when opened, so Home downloads about 130 KB (gzipped) of JavaScript; React and the icons are cached separately; files in `/assets` are cached for a year (their names change on every build); one API request per public page; MongoDB indexes for every public query; one reused database connection per function instance. |
+| Updates | If a deploy happens while a page is open, a missing page file triggers one automatic reload. |
+
+---
+
 ## Project structure
 
 ```
 .
 ├── index.html               # HTML entry (fonts, theme bootstrap)
 ├── public/                  # Static files served as-is (favicon)
+├── vercel.json              # Vercel: build, API function, rewrites, security and cache headers
 ├── api/
 │   └── index.js             # Vercel serverless entry: exports the Express app
 ├── server/                  # Back end (Node.js + Express + MongoDB)

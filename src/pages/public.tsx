@@ -12,7 +12,7 @@
  * Data comes from the Express API (src/lib/publicApi.ts, server/routes/catalog.routes.js).
  * Each page shows skeletons while loading and a "Try again" message if the request fails.
  */
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -99,7 +99,9 @@ import {
   UnverifiedBadge,
   VerifiedBadge,
 } from "../ui/shared";
-import { ReviewActions } from "./shopper";
+// Report / Edit buttons under each review (Member 2). Loaded with the store page only, so the
+// account pages are not part of the Home and Explore download.
+const ReviewActions = lazy(() => import("./shopper").then((m) => ({ default: m.ReviewActions })));
 
 /** Section title used on the Home page. */
 function SectionHeading({ eyebrow, title, subtitle, action }: { eyebrow?: string; title: string; subtitle?: string; action?: ReactNode }) {
@@ -855,7 +857,16 @@ export function StoreDetailsPage() {
                   </div>
                 </div>
                 {sortedReviews.map((r) => (
-                  <ReviewItem key={r.id} review={r} storeName={store.name} actions={<ReviewActions review={r} store={store} />} />
+                  <ReviewItem
+                    key={r.id}
+                    review={r}
+                    storeName={store.name}
+                    actions={
+                      <Suspense fallback={null}>
+                        <ReviewActions review={r} store={store} />
+                      </Suspense>
+                    }
+                  />
                 ))}
               </Card>
             ) : (
