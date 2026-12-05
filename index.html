@@ -13,13 +13,8 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap"
     />
     <title>DealFinder</title>
-    <script>
-      // Apply the saved colour theme before React loads to avoid a flash.
-      try {
-        var t = localStorage.getItem("dealfinder.theme");
-        if (t === "light") document.documentElement.classList.add("light");
-      } catch (e) {}
-    </script>
+    <!-- Apply the saved colour theme before React loads to avoid a flash. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>
