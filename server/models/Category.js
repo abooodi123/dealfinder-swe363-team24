@@ -10,6 +10,8 @@ const categorySchema = new mongoose.Schema(
     icon: { type: String, enum: CATEGORY_ICONS, default: "Tag" },
     /** Hidden categories are not shown to shoppers. */
     hidden: { type: Boolean, default: false },
+    /** Administrator display order; older rows fall back to createdAt. */
+    order: { type: Number, default: 0 },
   },
   { ...schemaOptions(), timestamps: true },
 );
