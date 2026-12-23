@@ -1,9 +1,5 @@
 # DealFinder
 
-> **Member 4 update:** Administrator workflows now use Express/MongoDB, with server-side permissions, validation, audit logs and owner notifications. See [implementation and deployment handoff](docs/MEMBER4_START_HERE.md), [API reference](docs/MEMBER4_API.md) and [verification report](docs/MEMBER4_TEST_REPORT.md). The administrator code has reached the live deployment. The post-commit review identified a Vercel query-metadata validation issue; publish the included correction and rerun `npm run check:live:admin` before marking deployment verified.
-
-**SWE 363 Web Engineering · Team 24 (Section 02) · Milestone 5: Back-End (Node.js, Express, MongoDB)**
-
 DealFinder is an online store directory that helps shoppers **find, compare and visit trusted online stores**.
 Shoppers browse verified stores by category, filter by price level, sort by community rating, read reviews,
 copy coupons and continue to the store's official website. Store owners submit and manage their listings,
@@ -13,10 +9,13 @@ DealFinder does **not** sell products or process payments. It links to each reta
 
 **Live site:** <https://dealfinder-swe363-team24.vercel.app> (API health: <https://dealfinder-swe363-team24.vercel.app/api/health>)
 
-> **Milestone 5:** the React front end (Milestone 4) now talks to a **Node.js + Express REST API** backed by
-> **MongoDB**. Public browsing, account actions and the owner portal use the API. Member 4 has now connected the
-> administrator portal to the API as well. The shared browser store remains for legacy UI compatibility.
-> All data is fictional.
+**Built with:** React, TypeScript, Tailwind CSS, Node.js, Express, MongoDB. Hosted on Vercel.
+
+The React front end talks to a REST API with role-based access for shoppers, store owners and administrators.
+All data is fictional.
+
+A team project for SWE 363 Web Engineering at KFUPM, Team 24. See [who built what](#team-members-and-roles) and the
+[administrator API reference](docs/MEMBER4_API.md).
 
 ---
 
